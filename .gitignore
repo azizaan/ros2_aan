@@ -1,0 +1,13 @@
+# Cache VS Code (penyebab file .vc.db 1.6 GB)
+.vscode/
+*.vc.db
+*.vc.db-*
+
+# Hasil kompilasi colcon ROS 2
+build/
+install/
+log/
+
+# Python cache
+__pycache__/
+*.pyc

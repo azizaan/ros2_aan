@@ -1,0 +1,13 @@
+/**:
+  ros__parameters:
+    require_enable_button: false
+    axis_linear:
+      x: 1   # Analog Kiri Atas/Bawah -> Maju/Mundur (vx)
+      y: 0   # Analog Kiri Kiri/Kanan -> Geser Kiri/Kanan (vy)
+    scale_linear:
+      x: 1.0
+      y: 1.0
+    axis_angular:
+      yaw: 2 # Analog Kanan Kiri/Kanan -> Putar/Yaw (omega)
+    scale_angular:
+      yaw: 2.0
