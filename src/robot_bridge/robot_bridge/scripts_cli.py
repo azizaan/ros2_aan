@@ -31,6 +31,10 @@ def arm_teleop():
     _run("arm_teleop.py")
 
 
+def tr_controller():
+    _run("tr_controller.py")
+
+
 def cam_view():
     _run("cam_view.py")
 

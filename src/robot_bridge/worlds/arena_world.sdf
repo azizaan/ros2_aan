@@ -435,7 +435,7 @@
 <visual name="merah"><pose>-0.0495 0 0 0 0 0</pose><geometry><box><size>0.099 0.198 0.198</size></box></geometry><material><ambient>0.860 0.140 0.160 1</ambient><diffuse>0.860 0.140 0.160 1</diffuse></material></visual>
 <visual name="biru"><pose>0.0495 0 0 0 0 0</pose><geometry><box><size>0.099 0.198 0.198</size></box></geometry><material><ambient>0.120 0.220 0.650 1</ambient><diffuse>0.120 0.220 0.650 1</diffuse></material></visual>
 </link></model>
-<model name="mustika"><static>true</static><pose>0 4.25 0.556 0 0 0</pose><link name="link">
+<model name="mustika"><static>true</static><pose>0 4.25 0.505 0 0 0</pose><link name="link">
 <inertial><mass>0.27</mass><inertia><ixx>0.001191</ixx><iyy>0.001191</iyy><izz>0.001191</izz></inertia></inertial>
 <visual name="v"><pose>0 0 0 0 0 0</pose><geometry><sphere><radius>0.105</radius></sphere></geometry><material><ambient>1.000 0.850 0.050 1</ambient><diffuse>1.000 0.850 0.050 1</diffuse></material></visual>
 </link></model>

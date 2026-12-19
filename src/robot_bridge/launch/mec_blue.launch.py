@@ -31,8 +31,11 @@ def setup(context):
               "/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image", "/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo",
               f"/world/arena_world/model/{BRM}/joint_state@sensor_msgs/msg/JointState[gz.msgs.Model"]
     if spawn_tr:
-        bridge += [f"/model/{TR}/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist"]
-        bridge += [f"/model/{TR}/{t}@std_msgs/msg/Float64]gz.msgs.Double" for t in ("lift_cmd", "grip_l_cmd", "grip_r_cmd")]
+        tr_f64 = ("slide_x_vel", "slide_y_vel", "slide_z_vel", "slide_yaw_vel",
+                  "wheel_fl_vel", "wheel_fr_vel", "wheel_rl_vel", "wheel_rr_vel",
+                  "lift_cmd", "grip_l_cmd", "grip_r_cmd", "laci_cmd")
+        bridge += [f"/tr/{t}@std_msgs/msg/Float64]gz.msgs.Double" for t in tr_f64]
+        bridge += [f"/world/arena_world/model/{TR}/joint_state@sensor_msgs/msg/JointState[gz.msgs.Model"]
     bridge += [f64(f"slide_{k}_vel") for k in ("x", "y", "z", "yaw")] + [f64(f"wheel_{k}_vel") for k in ("fl", "fr", "rl", "rr")]
     bridge += [f64(k) for k in ARM]
     bridge += ["/world/arena_world/set_pose@ros_gz_interfaces/srv/SetEntityPose"]
@@ -41,12 +44,14 @@ def setup(context):
         "-x", str(x), "-y", str(y), "-z", str(z), "-Y", str(yaw)])
     spawns = [spawn(BRM, SIGN * 4.35, -5.15, 0.0, 0.0)]
     if spawn_tr:
-        spawns.insert(0, spawn(TR, SIGN * 5.15, -5.15, 0.02, 1.5708))
+        spawns.insert(0, spawn(TR, SIGN * 5.15, -5.15, 0.0, 1.5708))
     acts = [
         ExecuteProcess(cmd=["gz", "sim", "-r"] + ([] if gz_gui else ["-s"]) + [WORLD], output="screen"),
         TimerAction(period=5.0, actions=spawns),
         Node(package="ros_gz_bridge", executable="parameter_bridge", output="screen", arguments=bridge,
-             remappings=[(f"/world/arena_world/model/{BRM}/joint_state", "/joint_states")]),
+             remappings=[(f"/world/arena_world/model/{BRM}/joint_state", "/joint_states"),
+                         (f"/world/arena_world/model/{TR}/joint_state", "/tr/joint_states")] if spawn_tr else
+                        [(f"/world/arena_world/model/{BRM}/joint_state", "/joint_states")]),
         Node(package="joy", executable="joy_node", parameters=[{"deadzone": 0.1}]),
         Node(package="teleop_twist_joy", executable="teleop_node", parameters=[os.path.join(CONFIG, "fantech_wgps.yaml")],
              remappings=[("cmd_vel", "/cmd_vel_raw")]),
@@ -71,14 +76,17 @@ def setup(context):
     if drive == "br":
         acts.append(Node(package="robot_bridge", executable="br_pad", output="screen"))
     elif spawn_tr:
-        acts.append(Node(package="robot_bridge", executable="arm_teleop", parameters=[{"robot": TR}], output="screen"))
+        acts.append(Node(package="robot_bridge", executable="tr_controller",
+                         parameters=[{"side": SIDE}, SIM, {"require_sanctuary": True}], output="screen"))
     if nav:
         acts.append(TimerAction(period=8.0, actions=[IncludeLaunchDescription(
             Src(os.path.join(share("nav2_bringup"), "launch", "navigation_launch.py")),
             launch_arguments={"params_file": os.path.join(CONFIG, "nav2_mec.yaml"), "use_sim_time": "true"}.items())]))
     if auto:
+        wait_tr = spawn_tr and LaunchConfiguration("wait_for_tr").perform(context) == "true"
         acts.append(TimerAction(period=10.0, actions=[
-            Node(package="robot_bridge", executable="br_mission_mec", parameters=[{"side": SIDE}, SIM, {"require_start": require_start}], output="screen")]))
+            Node(package="robot_bridge", executable="br_mission_mec", parameters=[
+                {"side": SIDE}, SIM, {"require_start": require_start}, {"wait_for_tr": wait_tr}], output="screen")]))
     return acts
 
 
@@ -92,4 +100,5 @@ def generate_launch_description():
         DeclareLaunchArgument("gz_gui", default_value="true", description="false = Gazebo server saja (lebih cepat; lihat lewat RViz/kamera)"),
         DeclareLaunchArgument("spawn_tr", default_value="true", description="false = jangan spawn robot TR (simulasi BR saja)"),
         DeclareLaunchArgument("require_start", default_value="false", description="true = misi menunggu start switch di /br/start"),
+        DeclareLaunchArgument("wait_for_tr", default_value="true", description="true = BR menunggu penyerahan blok/Mustika dari TR manual (otomatis false bila spawn_tr:=false)"),
         OpaqueFunction(function=setup)])

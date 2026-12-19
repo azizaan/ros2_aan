@@ -30,6 +30,7 @@ Sisi merah: gunakan `mec_red.launch.py`. Argumen penting:
 | `gui` | `true` | buka RViz dan viewer `/camera/image_raw` |
 | `gz_gui` | `true` | `false` = Gazebo server saja (tanpa jendela 3D Gazebo, lebih cepat) |
 | `spawn_tr` | `true` | `false` = hanya spawn BR (TR tidak ikut disimulasikan) |
+| `wait_for_tr` | `true` | `true` = BR menunggu penyerahan Earth/Sky/Mustika dari TR manual lewat service; otomatis `false` bila `spawn_tr:=false` |
 
 > Catatan: `auto:=false` hanya menyalakan simulator/Nav2; robot tidak akan
 > bergerak sampai ada goal Nav2, misi `auto:=true`, atau gamepad `drive:=br`.
@@ -97,12 +98,65 @@ Topik tambahan: `/mission/status` (status langkah, mirip overlay video) dan
 (terpisah dari rantai Nav2 `velocity_smoother/collision_monitor`) supaya
 tidak terjadi rebutan `/cmd_vel` saat `nav:=true`.
 
-Yang belum diport dari video: aplikasi Flutter/remote iPhone untuk TR
-manual dan deteksi kamera AI (Earth/Sky/Mustika) karena kode/model AI dan
-UI Flutter tidak ada di repo ini. TR manual tetap bisa dikendalikan lewat
-gamepad (`drive:=tr`, `arm_teleop`/`br_pad`) atau mode auto memakai
-penyerahan blok tersimulasi di atas. Misi default sekarang adalah versi
-video ini; parameter `match_time_limit` tetap 180 detik.
+## TR manual (Fantech) + penyerahan otomatis ke BR
+
+Model TR (`models/robots/tr_blue.sdf`, `tr_red.sdf`) sudah didesain ulang:
+base mecanum holonomik via slide, lift vertikal 0..0.75 m, capit rahang tinggi
+0.66 m untuk **2 Earth bertumpuk** atau **1 Mustika**, dan baki/laci Sky di
+belakang. TR dapat membawa maksimal **3 blok** (2 Earth + 1 Sky), sedangkan
+Mustika tidak boleh dibawa bersama blok apa pun dan baru boleh diambil setelah
+Sanctuary Mandate terpenuhi.
+
+Jalankan pertandingan penuh sisi biru (gamepad mengontrol TR, BR otomatis
+menunggu penyerahan):
+
+```bash
+# dengan jendela Gazebo + RViz + kamera
+ros2 launch robot_bridge mec_blue.launch.py auto:=true drive:=tr gui:=true gz_gui:=true
+
+# headless / paling cepat untuk validasi
+ros2 launch robot_bridge mec_blue.launch.py auto:=true drive:=tr gui:=false gz_gui:=false
+```
+
+Sisi merah memakai `mec_red.launch.py`. Untuk simulasi BR saja (perilaku lama
+yang men-stage blok sendiri): `auto:=true spawn_tr:=false`. Simulasi TR saja:
+`ros2 launch robot_bridge sim_blue.launch.py` (atau `sim_red.launch.py`). Pada
+simulasi TR saja tanpa BR, pengambilan Mustika tetap menunggu
+`/br/sanctuary_ready=true`; untuk uji mekanisme saja bisa tambahkan
+`require_sanctuary:=false`.
+
+Kontrol Fantech TR (`tr_controller`, membaca topic `/joy` langsung sesuai
+`config/fantech_wgps.yaml`):
+
+| Input | Fungsi |
+|---|---|
+| axis 1 / 0 / 2 | maju-mundur / geser kiri-kanan / putar (mecanum, mati otomatis 0.5 s bila tidak ada input) |
+| tombol 4 (Y) / 0 (A) | lift naik / turun |
+| tombol 1 (B) | rahang: ambil 2 Earth bertumpuk atau Mustika (di dekat Storage Area/pilar), atau serahkan Earth/Mustika di Transfer Area |
+| tombol 3 (X) | baki Sky: ambil Sky warna tim di Ground Shared Area, atau serahkan Sky di Transfer Area |
+| tombol 6 | laci Sky maju/masuk manual |
+| tombol 7 / 9 (RB/RT) | speed up / down (0.2x..2.0x) |
+
+Urutan kerja sama: TR mengambil blok Earth dari Storage Area sisi tim dan Sky
+dari Ground Shared Area (Sky diputar `top_clamp_flip`: biru `-90°` agar biru di
+atas, merah `+90°` agar merah di atas). Di Transfer Area, tombol B/X menaruh blok
+di titik serah `(±3.5, -1.59)`; BR yang sedang menunggu memanggil service
+`std_srvs/Trigger` `/tr/take_earth`, `/tr/take_sky`, `/tr/take_mustika`
+(pesan JSON `{"kind": ..., "ids": [...]}`), lalu menempelkan blok ke capit dan
+melanjutkan misinya. Di simulasi, blok tetap static + tanpa collision dan
+dipindahkan lewat service Gazebo `set_pose` (robot TR kinematic tanpa collision
+agar tidak tersangkut bibir tangga/robot BR; tinggi badan mengikuti kontur arena
+dengan lookahead tapak/capit). BR mempublikasikan `/br/sanctuary_ready`
+(`std_msgs/Bool`, transient-local) setelah dua menara + Sky memenuhi Sanctuary
+Mandate; TR menolak Mustika (`TUNGGU SANCTUARY MANDATE`) sampai sinyal ini
+`true`. Status TR dapat dipantau di `/tr/status` dan odometri di `/tr/odom`.
+
+Yang belum diport dari video: aplikasi Flutter/remote iPhone untuk TR manual dan
+deteksi kamera AI (Earth/Sky/Mustika) karena kode/model AI dan UI Flutter tidak
+ada di repo ini. Misi default tetap versi video ini dengan parameter
+`match_time_limit` 180 detik; validasi headless TR manual sintetis + BR otomatis
+biru selesai dalam 165.9 s sim, 420 poin, `sanctuary=True`,
+`mustika_enshrined=True`, tanpa timeout.
 
 ## Kamera USB Logitech 1080p (Pi 5)
 
@@ -176,6 +230,10 @@ PYTHONPATH="src/robot_bridge:$PYTHONPATH" python3 -m pytest -q \
   genggaman fisik dengan friksi gripper belum divalidasi untuk robot asli.
 - Aplikasi Flutter/phone remote TR dan pipeline AI kamera (klasifikasi blok/
   Mustika) belum diimplementasikan; misi BR saat ini deterministik.
-- `arm_teleop.py`, `br_pad.py`, `fantech_wgps.yaml`, `br_description` dibiarkan
-  apa adanya agar kompatibel dengan tim TR; `arena_world.sdf` hanya diubah step
-  fisikanya (1 ms -> 4 ms / 250 Hz) untuk memperbaiki RTF simulasi.
+- Genggaman fisik blok dengan friksi capit (di luar simulasi `set_pose`) dan
+  feedback serial/encoder/limit switch masih menunggu hardware/teknisi.
+- `arm_teleop.py` (legacy) dan `br_pad.py` tetap tersedia untuk kontrol BR manual
+  (`drive:=br`); TR sekarang memakai `tr_controller`. `fantech_wgps.yaml` dan
+  `br_description` dipertahankan agar kompatibel dengan tim.
+- `arena_world.sdf` memakai step fisika 250 Hz; posisi awal Mustika diperbaiki
+  ke z=0.505 m (atas pilar 0.4 m + radius bola 0.105 m).

@@ -41,6 +41,7 @@ setup(
             'br_mission_mec = robot_bridge.scripts_cli:mission_mec',
             'br_pad = robot_bridge.scripts_cli:pad',
             'arm_teleop = robot_bridge.scripts_cli:arm_teleop',
+            'tr_controller = robot_bridge.scripts_cli:tr_controller',
             'cam_view = robot_bridge.scripts_cli:cam_view',
             'usb_camera = robot_bridge.scripts_cli:usb_camera',
         ],

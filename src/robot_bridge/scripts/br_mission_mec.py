@@ -34,10 +34,12 @@ from geometry_msgs.msg import Twist
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from ros_gz_interfaces.msg import Entity
 from ros_gz_interfaces.srv import SetEntityPose
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64, String
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 
 from robot_bridge.mission_bt import (
@@ -419,6 +421,7 @@ class Mission(Node):
         self.match_time_limit = float(self.declare_parameter("match_time_limit", 180.0).value)
         self.nav_goal_attempts = int(self.declare_parameter("nav_goal_attempts", 3).value)
         self.step_attempts = int(self.declare_parameter("step_attempts", 2).value)
+        self.wait_for_tr = bool(self.declare_parameter("wait_for_tr", False).value)
         self.arm = {k: self.create_publisher(Float64, f"/br/{k}", 10) for k in ARM}
         self.lift = self.create_publisher(Float64, "/br/body_lift", 10)
         self.vel = self.create_publisher(Twist, "/br/cmd_vel", 10)
@@ -429,6 +432,14 @@ class Mission(Node):
         self.state_pub = self.create_publisher(String, "/mission/state", 10)
         self.status_pub = self.create_publisher(String, "/mission/status", 10)
         self.score_pub = self.create_publisher(String, "/mission/score", 10)
+        self.sanctuary_pub = self.create_publisher(
+            Bool, "/br/sanctuary_ready",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.sanctuary_ready = False
+        self.take_clients = {
+            kind: self.create_client(Trigger, f"/tr/take_{kind}")
+            for kind in ("earth", "sky", "mustika")}
+        self.tr_wait_logged = set()
         self.fsm = MissionFSM(on_state=self.on_state)
         self.frozen = False
         self.start_requested = False
@@ -657,7 +668,60 @@ class Mission(Node):
                     self._pose_request_q(ent["name"], wx, wy, wz, quat))
                 self.pending_futs.append(fut)
 
+    def publish_sanctuary(self):
+        ready = self.scorer.sanctuary_fulfilled(self.team)
+        if ready != self.sanctuary_ready:
+            self.sanctuary_ready = ready
+            self.sanctuary_pub.publish(Bool(data=ready))
+            self.get_logger().info(f"sanctuary_ready -> {ready}")
+
+    def take_handover(self, kind, count):
+        client = self.take_clients[kind]
+        log = self.get_logger()
+        if kind not in self.tr_wait_logged:
+            self.tr_wait_logged.add(kind)
+            log.info(f"menunggu penyerahan {kind} dari TR manual...")
+        while rclpy.ok():
+            if self.check_timeout():
+                return None
+            if self.frozen:
+                self.vel.publish(Twist())
+                self.update_payloads()
+                rclpy.spin_once(self, timeout_sec=0.05)
+                continue
+            if not client.service_is_ready():
+                client.wait_for_service(timeout_sec=0.2)
+            if client.service_is_ready():
+                fut = client.call_async(Trigger.Request())
+                end = time.monotonic() + 0.6
+                while rclpy.ok() and not fut.done() and time.monotonic() < end:
+                    self.update_payloads()
+                    rclpy.spin_once(self, timeout_sec=0.02)
+                if fut.done():
+                    res = fut.result()
+                    if res is not None and res.success:
+                        try:
+                            data = json.loads(res.message)
+                            ids = data.get("ids", [])
+                        except Exception:
+                            ids = []
+                        if len(ids) >= count:
+                            return ids[:count]
+            self.vel.publish(Twist())
+            self.update_payloads()
+            rclpy.spin_once(self, timeout_sec=0.05)
+        return None
+
     def stage_earth(self, idx):
+        if self.wait_for_tr:
+            ids = self.take_handover("earth", 2)
+            if ids is None:
+                return False
+            self.flush_pose_requests()
+            self.staged_main = ids
+            self.scorer.record_transfer(ids[0], self.team, kind="earth")
+            self.scorer.record_transfer(ids[1], self.team, kind="earth")
+            return True
         self.flush_pose_requests()
         pair = [self.earth_names[idx], self.earth_names[idx + 1]]
         x, y = self.sgn * 3.50, -1.59
@@ -669,6 +733,14 @@ class Mission(Node):
         return ok
 
     def stage_sky(self, idx):
+        if self.wait_for_tr:
+            ids = self.take_handover("sky", 1)
+            if ids is None:
+                return False
+            self.flush_pose_requests()
+            self.staged_top = ids[0]
+            self.scorer.record_transfer(ids[0], self.team, kind="sky")
+            return True
         self.flush_pose_requests()
         name = self.sky_names[idx]
         x, y = self.sgn * 3.50, -1.59
@@ -681,6 +753,13 @@ class Mission(Node):
         return ok
 
     def stage_mustika(self):
+        if self.wait_for_tr:
+            ids = self.take_handover("mustika", 1)
+            if ids is None:
+                return False
+            self.flush_pose_requests()
+            self.staged_top = ids[0]
+            return True
         self.flush_pose_requests()
         name = "mustika"
         x, y = self.sgn * 3.50, -1.59
@@ -753,6 +832,7 @@ class Mission(Node):
         self.scorer.place_sky(
             name, spot, 1, top_color=self.team, shared=shared, placed_by=self.team)
         self.place_sky_count += 1
+        self.publish_sanctuary()
         return ok
 
     def place_mustika(self, x, y, z):
@@ -1012,6 +1092,7 @@ def main():
     if not rclpy.ok():
         return
     m.fsm.transition(State.RUNNING)
+    m.sanctuary_pub.publish(Bool(data=False))
     m.t0 = m.now()
     if m.frozen:
         m.fsm.transition(State.PAUSED)
