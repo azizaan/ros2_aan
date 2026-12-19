@@ -57,7 +57,7 @@ def setup(context):
     if slam:
         acts.append(TimerAction(period=5.0, actions=[IncludeLaunchDescription(
             Src(os.path.join(share("slam_toolbox"), "launch", "online_async_launch.py")),
-            launch_arguments={"slam_params_file": os.path.join(CONFIG, "slam_br.yaml"), "use_sim_time": "true"}.items())]))
+            launch_arguments={"slam_params_file": os.path.join(CONFIG, "slam_br_sim.yaml"), "use_sim_time": "true"}.items())]))
     else:
         acts.append(Node(package="tf2_ros", executable="static_transform_publisher", arguments=[
             "--frame-id", "map", "--child-frame-id", "odom"]))

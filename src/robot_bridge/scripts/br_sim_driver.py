@@ -11,6 +11,7 @@ from std_msgs.msg import Bool, Float64
 from tf2_ros import TransformBroadcaster
 
 R, L = 0.0635, 0.18 + 0.295
+CLEARANCE = 0.005  # jarak aman roda di atas permukaan (m)
 START = {"front_legs": 0.24, "rear_leg_right": 0.015, "rear_leg_left": 0.015, "main_clamp": 0.20, "top_clamp": 0.15}
 ARM = ["front_deploy", "front_legs", "rear_leg_right", "rear_leg_left", "gripper_lift", "gripper_side_shift",
        "gripper_head_deploy", "main_clamp", "top_clamp_lift", "top_clamp", "top_clamp_flip"]
@@ -25,18 +26,38 @@ def ramp_stairs(y):
     return 0.0
 
 
+WHEEL_X, WHEEL_Y = 0.18, 0.318  # jarak kontak roda ke pusat badan (m)
+
+
+def surface_at(px, py):
+    """Tinggi permukaan arena di titik (px, py)."""
+    ax, ay = abs(px), abs(py)
+    if ax <= 1.5 and ay <= 1.5:
+        return 0.9
+    if ax <= 3.0 and ay <= 3.0:
+        return 0.6
+    if 3.0 <= ax <= 4.0:
+        return ramp_stairs(py)
+    return 0.0
+
+
 def terrain(x, y, yaw):
-    """Tinggi lantai di bawah badan. L1 hanya lewat ramp/tangga (look-ahead 0.15 m). L2 hanya jika pusat badan sudah di atasnya
-    (naik ke L2 harus memakai kaki: /br/body_lift)."""
+    """Tinggi tumpuan pusat badan mengikuti kontak 4 roda (m).
+
+    Penyangga dihitung dari titik kontak roda (x +/-0.18, y +/-0.318) saja,
+    bukan seluruh footprint 0.4 m: robot yang berjalan di lajur datar x=4.35
+    tidak lagi ikut terangkat karena menyentuh ramp/tangga di x 3..4. Pada
+    ramp, roda yang lebih tinggi menentukan tinggi badan sehingga tidak
+    menembus permukaan/tertahan bibir platform; L2 hanya ditumpu roda saat
+    roda sudah di atasnya (naik L2 tetap memakai lift/kaki).
+    """
     c, s = math.cos(yaw), math.sin(yaw)
-    def pts(hx, hy, n):
-        return [(x + c * a - s * b, y + s * a + c * b) for a in [hx * (2 * i / (n - 1) - 1) for i in range(n)] for b in [hy * (2 * k / (n - 1) - 1) for k in range(n)]]
     h = 0.0
-    for px, py in pts(0.26, 0.25, 3):
-        if abs(px) <= 3 and abs(py) <= 3: h = max(h, 0.6)
-    for px, py in pts(0.41, 0.40, 5):
-        if 3 <= abs(px) <= 4: h = max(h, ramp_stairs(py))
-    if abs(x) <= 1.5 and abs(y) <= 1.5: h = max(h, 0.9)
+    for a in (-WHEEL_X, WHEEL_X):
+        for b in (-WHEEL_Y, WHEEL_Y):
+            px = x + c * a - s * b
+            py = y + s * a + c * b
+            h = max(h, surface_at(px, py))
     return h
 
 
@@ -101,7 +122,7 @@ class Driver(Node):
             self.lifting, self.lvl = True, base
         elif self.lift <= 0.001:
             self.lifting = False
-        tgt = (max(base, self.lvl + self.lift) if self.lifting else base) + 0.001
+        tgt = (max(base, self.lvl + self.lift) if self.lifting else base) + CLEARANCE
         out = {"x": vx * cy - vy * sy, "y": vx * sy + vy * cy, "z": max(-0.5, min(0.5, 4.0 * (tgt - z))), "yaw": wz}
         for k, v in out.items(): self.sl[k].publish(Float64(data=float(v)))
         for k, v in (("fl", vx - vy - L * wz), ("fr", vx + vy + L * wz), ("rl", vx + vy - L * wz), ("rr", vx - vy + L * wz)):

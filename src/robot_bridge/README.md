@@ -35,7 +35,16 @@ Sisi merah: gunakan `mec_red.launch.py`. Argumen penting:
 > bergerak sampai ada goal Nav2, misi `auto:=true`, atau gamepad `drive:=br`.
 > Agar simulasi paling cepat, pakai `gz_gui:=false spawn_tr:=false`
 > (`gui:=true` tetap menampilkan RViz + kamera). Fisika arena memakai step
-> 250 Hz sehingga RTF ~0.9-1.0 (sebelumnya 1 ms/1000 Hz hanya ~0.25).
+> 250 Hz sehingga simulasi mendekati real-time (sebelumnya 1 ms/1000 Hz
+> hanya ~0.25 RTF).
+>
+> Tinggi robot (`slide_z`) dihitung dari kontak 4 roda terhadap kontur arena
+> (lantai, tangga, ramp, L1, L2), dengan clearance 5 mm. Robot tidak lagi
+> terangkat saat melintas di samping tangga (lajur awal x=4.35) atau
+> melayang di ramp. Untuk simulasi, `slam:=true` memakai
+> `config/slam_br_sim.yaml` (scan matching 2D dimatikan karena odometri
+> Gazebo sempurna) agar `map -> odom` tidak drift ketika ketinggian lidar
+> berubah di ramp; robot asli tetap memakai `slam_br.yaml`.
 
 ## Kamera USB Logitech 1080p (Pi 5)
 
@@ -93,7 +102,8 @@ terkunci, flip warna Sky, Complete Tower, Sanctuary Mandate (latch), Mustika
 ## Tes
 
 ```bash
-PYTHONPATH=src/robot_bridge python3 -m pytest -q \
+PYTHONPATH="src/robot_bridge:$PYTHONPATH" python3 -m pytest -q \
+  src/robot_bridge/test/test_terrain.py \
   src/robot_bridge/test/test_mission_fsm.py \
   src/robot_bridge/test/test_mission_bt.py \
   src/robot_bridge/test/test_rulebook.py
