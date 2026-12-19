@@ -12,6 +12,7 @@ def get_data_files():
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
         (os.path.join('share', package_name, 'worlds'), glob('worlds/*.sdf')),
+        (os.path.join('share', package_name, 'scripts'), glob('scripts/*.py')),
     ]
     for root, _, files in os.walk('models'):
         if files:
@@ -36,6 +37,12 @@ setup(
     entry_points={
         'console_scripts': [
             'serial_bridge = robot_bridge.serial_bridge_node:main',
+            'br_sim_driver = robot_bridge.scripts_cli:sim_driver',
+            'br_mission_mec = robot_bridge.scripts_cli:mission_mec',
+            'br_pad = robot_bridge.scripts_cli:pad',
+            'arm_teleop = robot_bridge.scripts_cli:arm_teleop',
+            'cam_view = robot_bridge.scripts_cli:cam_view',
+            'usb_camera = robot_bridge.scripts_cli:usb_camera',
         ],
     },
 )

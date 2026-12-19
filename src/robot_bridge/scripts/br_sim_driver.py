@@ -7,7 +7,7 @@ from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64
+from std_msgs.msg import Bool, Float64
 from tf2_ros import TransformBroadcaster
 
 R, L = 0.0635, 0.18 + 0.295
@@ -55,7 +55,11 @@ class Driver(Node):
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
         self.create_subscription(Float64, "/br/body_lift", self.on_lift, 10)
         self.create_subscription(JointState, "/joint_states", self.on_js, 10)
+        self.create_subscription(
+            Bool, self.declare_parameter("freeze_topic", "/br/freeze").value,
+            self.on_freeze, 10)
         self.cmd, self.t_cmd, self.q = Twist(), -9.0, {}
+        self.frozen = False
         self.lift_cmd, self.lift, self.lvl, self.lifting = 0.0, 0.0, 0.0, False
         self.t0 = self.now()
         self.create_timer(0.02, self.tick)
@@ -65,6 +69,15 @@ class Driver(Node):
 
     def on_cmd(self, m):
         self.cmd, self.t_cmd = m, self.now()
+
+    def on_freeze(self, m):
+        self.frozen = bool(m.data)
+        if self.frozen:
+            self.cmd = Twist()
+            for p in self.sl.values():
+                p.publish(Float64(data=0.0))
+            for p in self.wh.values():
+                p.publish(Float64(data=0.0))
 
     def on_lift(self, m):
         self.lift_cmd = m.data
@@ -77,16 +90,17 @@ class Driver(Node):
             return
         x, y = self.x0 + self.q["slide_x"], self.y0 + self.q["slide_y"]
         yaw, z = self.yaw0 + self.q["slide_yaw"], self.q["slide_z"]
-        c = self.cmd if self.now() - self.t_cmd < 0.5 else Twist()
+        c = self.cmd if (not self.frozen and self.now() - self.t_cmd < 0.5) else Twist()
         vx, vy, wz = c.linear.x, c.linear.y, c.angular.z
         cy, sy = math.cos(yaw), math.sin(yaw)
         base = terrain(x, y, yaw)
-        self.lift += max(-0.008, min(0.008, self.lift_cmd - self.lift))       # 0.4 m/s
+        if not self.frozen:
+            self.lift += max(-0.008, min(0.008, self.lift_cmd - self.lift))       # 0.4 m/s
         if self.lift > 0.001 and not self.lifting:
             self.lifting, self.lvl = True, base
         elif self.lift <= 0.001:
             self.lifting = False
-        tgt = (max(base, self.lvl + self.lift) if self.lifting else base) + 0.003
+        tgt = (max(base, self.lvl + self.lift) if self.lifting else base) + 0.001
         out = {"x": vx * cy - vy * sy, "y": vx * sy + vy * cy, "z": max(-0.5, min(0.5, 4.0 * (tgt - z))), "yaw": wz}
         for k, v in out.items(): self.sl[k].publish(Float64(data=float(v)))
         for k, v in (("fl", vx - vy - L * wz), ("fr", vx + vy + L * wz), ("rl", vx + vy - L * wz), ("rr", vx - vy + L * wz)):

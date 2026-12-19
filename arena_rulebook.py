@@ -5,9 +5,12 @@ import math, os, re, shutil, sys
 W = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/ros2_aan/src/robot_bridge/worlds/arena_world.sdf")
 old = open(W).read()
 head = old.split("<!-- Lapangan Utama -->")[0]                      # physics, plugin, lampu
-robot = re.search(r'<model name="vehicle_blue">.*?</model>', old, re.S).group(0)
-# robot di Start/Retry Zone biru (pojok), menghadap +Y
-robot = re.sub(r"<pose>[^<]*</pose>", "<pose>5.15 -5.15 0.01 0 0 1.5708</pose>", robot, count=1)
+robot = ""
+m = re.search(r'<model name="vehicle_blue">.*?</model>', old, re.S)
+if m:
+    robot = m.group(0)
+    # robot di Start/Retry Zone biru (pojok), menghadap +Y
+    robot = re.sub(r"<pose>[^<]*</pose>", "<pose>5.15 -5.15 0.01 0 0 1.5708</pose>", robot, count=1)
 
 def rgb(r, g, b): return (r/255, g/255, b/255)
 GR, GB = rgb(240,210,210), rgb(170,210,230)

@@ -10,7 +10,7 @@ SIDE = "blue"
 SIGN = 1
 PKG = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 WORLD = os.path.join(PKG, "worlds", "arena_world.sdf")
-SCRIPTS = os.path.join(PKG, "scripts")
+CONFIG = os.path.join(PKG, "config")
 TR, BRM = f"tr_{SIDE}", f"brm_{SIDE}"
 ARM = ['front_deploy', 'front_legs', 'rear_leg_right', 'rear_leg_left', 'gripper_lift', 'gripper_side_shift', 'gripper_head_deploy', 'main_clamp', 'top_clamp_lift', 'top_clamp', 'top_clamp_flip']
 SIM = {"use_sim_time": True}
@@ -19,6 +19,10 @@ SIM = {"use_sim_time": True}
 def setup(context):
     drive = LaunchConfiguration("drive").perform(context)
     nav = LaunchConfiguration("nav").perform(context) == "true"
+    slam = LaunchConfiguration("slam").perform(context) == "true"
+    auto = LaunchConfiguration("auto").perform(context) == "true"
+    require_start = LaunchConfiguration("require_start").perform(context) == "true"
+    gui = LaunchConfiguration("gui").perform(context) == "true"
     urdf = open(os.path.join(share("br_description"), "urdf", "br_robot.urdf")).read()
     f64 = lambda t: f"/br/{t}@std_msgs/msg/Float64]gz.msgs.Double"
     bridge = ["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock", "/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan",
@@ -37,37 +41,46 @@ def setup(context):
         Node(package="ros_gz_bridge", executable="parameter_bridge", output="screen", arguments=bridge,
              remappings=[(f"/world/arena_world/model/{BRM}/joint_state", "/joint_states")]),
         Node(package="joy", executable="joy_node", parameters=[{"deadzone": 0.1}]),
-        Node(package="teleop_twist_joy", executable="teleop_node", parameters=[{
-            "axis_linear.x": 1, "scale_linear.x": 1.0, "axis_linear.y": 0, "scale_linear.y": 1.0,
-            "axis_angular.yaw": 2, "scale_angular.yaw": 1.5, "require_enable_button": False}],
-            remappings=[("cmd_vel", "/cmd_vel_raw")]),
-        Node(package="robot_state_publisher", executable="robot_state_publisher", parameters=[{"robot_description": urdf, **SIM}]),
-        Node(package="tf2_ros", executable="static_transform_publisher", arguments=[
-            "--frame-id", "map", "--child-frame-id", "odom"]),
+        Node(package="teleop_twist_joy", executable="teleop_node", parameters=[os.path.join(CONFIG, "fantech_wgps.yaml")],
+             remappings=[("cmd_vel", "/cmd_vel_raw")]),
+        Node(package="robot_state_publisher", executable="robot_state_publisher", parameters=[{"robot_description": urdf}, SIM]),
         Node(package="tf2_ros", executable="static_transform_publisher", arguments=[
             "--x", "0.2", "--z", "0.03", "--frame-id", "base_link", "--child-frame-id", "laser"]),
-        ExecuteProcess(cmd=["python3", os.path.join(SCRIPTS, "br_sim_driver.py"), "--ros-args", "-p", f"side:={SIDE}", "-p", "use_sim_time:=true"], output="screen"),
-        ExecuteProcess(cmd=["python3", os.path.join(SCRIPTS, "cam_view.py")], output="screen"),
-        Node(package="rviz2", executable="rviz2", output="screen", parameters=[SIM],
-             arguments=["-d", os.path.join(share("nav2_bringup"), "rviz", "nav2_default_view.rviz")]),
+        Node(package="robot_bridge", executable="br_sim_driver", parameters=[{"side": SIDE}, SIM], output="screen"),
     ]
-    if drive == "br":
-        acts.append(ExecuteProcess(cmd=["python3", os.path.join(SCRIPTS, "br_pad.py")], output="screen"))
+    if slam:
+        acts.append(TimerAction(period=5.0, actions=[IncludeLaunchDescription(
+            Src(os.path.join(share("slam_toolbox"), "launch", "online_async_launch.py")),
+            launch_arguments={"slam_params_file": os.path.join(CONFIG, "slam_br.yaml"), "use_sim_time": "true"}.items())]))
     else:
-        acts.append(ExecuteProcess(cmd=["python3", os.path.join(SCRIPTS, "arm_teleop.py"), "--ros-args", "-p", f"robot:={TR}"], output="screen"))
+        acts.append(Node(package="tf2_ros", executable="static_transform_publisher", arguments=[
+            "--frame-id", "map", "--child-frame-id", "odom"]))
+    if gui:
+        acts += [
+            Node(package="robot_bridge", executable="cam_view", output="screen"),
+            Node(package="rviz2", executable="rviz2", output="screen", parameters=[SIM],
+                 arguments=["-d", os.path.join(share("nav2_bringup"), "rviz", "nav2_default_view.rviz")]),
+        ]
+    if drive == "br":
+        acts.append(Node(package="robot_bridge", executable="br_pad", output="screen"))
+    else:
+        acts.append(Node(package="robot_bridge", executable="arm_teleop", parameters=[{"robot": TR}], output="screen"))
     if nav:
         acts.append(TimerAction(period=8.0, actions=[IncludeLaunchDescription(
             Src(os.path.join(share("nav2_bringup"), "launch", "navigation_launch.py")),
-            launch_arguments={"params_file": os.path.join(PKG, "config", "nav2_mec.yaml"), "use_sim_time": "true"}.items())]))
-    if LaunchConfiguration("auto").perform(context) == "true":
-        acts.append(TimerAction(period=10.0, actions=[ExecuteProcess(cmd=[
-            "python3", os.path.join(SCRIPTS, "br_mission_mec.py"), "--ros-args", "-p", f"side:={SIDE}", "-p", "use_sim_time:=true"], output="screen")]))
+            launch_arguments={"params_file": os.path.join(CONFIG, "nav2_mec.yaml"), "use_sim_time": "true"}.items())]))
+    if auto:
+        acts.append(TimerAction(period=10.0, actions=[
+            Node(package="robot_bridge", executable="br_mission_mec", parameters=[{"side": SIDE}, SIM, {"require_start": require_start}], output="screen")]))
     return acts
 
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument("drive", default_value="tr", description="gamepad memegang: tr (diff, manual) atau br (mecanum)"),
+        DeclareLaunchArgument("drive", default_value="tr", description="gamepad memegang: tr (manual TR) atau br (manual BRM)"),
         DeclareLaunchArgument("nav", default_value="false", description="true = jalankan Nav2 untuk BR"),
-        DeclareLaunchArgument("auto", default_value="true", description="true = BR menjalankan misi otomatis"),
+        DeclareLaunchArgument("slam", default_value="false", description="true = jalankan SLAM Toolbox (menggantikan map->odom statis)"),
+        DeclareLaunchArgument("auto", default_value="false", description="true = BR menjalankan misi otomatis"),
+        DeclareLaunchArgument("gui", default_value="true", description="true = buka RViz dan jendela kamera"),
+        DeclareLaunchArgument("require_start", default_value="false", description="true = misi menunggu start switch di /br/start"),
         OpaqueFunction(function=setup)])

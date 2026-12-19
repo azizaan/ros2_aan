@@ -60,7 +60,7 @@ behavior_server:
     local_frame: odom
     max_rotational_vel: 1.0
     min_rotational_vel: 0.4
-    robot_base_frame: base_link
+    robot_base_frame: base_footprint
     rotational_acc_lim: 3.2
     simulate_ahead_time: 2.0
     spin:
@@ -85,7 +85,7 @@ bt_navigator:
     - navigate_to_pose
     - navigate_through_poses
     odom_topic: /odom
-    robot_base_frame: base_link
+    robot_base_frame: base_footprint
     wait_for_service_timeout: 1000
 collision_monitor:
   ros__parameters:
@@ -234,7 +234,7 @@ controller_server:
     use_realtime_priority: false
 docking_server:
   ros__parameters:
-    base_frame: base_link
+    base_frame: base_footprint
     controller:
       costmap_topic: local_costmap/costmap_raw
       dock_collision_threshold: 0.3
@@ -303,7 +303,7 @@ global_costmap:
       - inflation_layer
       publish_frequency: 1.0
       resolution: 0.05
-      robot_base_frame: base_link
+      robot_base_frame: base_footprint
       rolling_window: true
       static_layer:
         map_subscribe_transient_local: true
@@ -327,7 +327,7 @@ local_costmap:
       - inflation_layer
       publish_frequency: 2.0
       resolution: 0.05
-      robot_base_frame: base_link
+      robot_base_frame: base_footprint
       rolling_window: true
       static_layer:
         map_subscribe_transient_local: true
