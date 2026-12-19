@@ -80,10 +80,10 @@ MISSION = [
     ("move", -3.50, 3.30, 90, V_STRAFE),                    # mecanum geser samping ke tengah ramp
 
     ("status", "Ramp Climb"),
-    ("drive", -3.50, 3.30, -90, 4.41, V_RAMP, 90),          # naik ramp ke Transfer Area (y=-1.11)
+    ("drive", -3.50, 3.30, -90, 4.00, V_RAMP, 90),          # naik ramp sampai bibir Transfer Area
 
     ("status", "Ramp Cross"),
-    ("move", -3.50, -1.11, 90, V_PRECISE),
+    ("move", -2.60, -1.11, 90, 1.1),                        # tunggu di luar kotak Transfer Area
     ("status", "Ramp Face"),
 
     # ---------------------------------------------------- Transfer: Earth 1
@@ -97,7 +97,7 @@ MISSION = [
     ("stage_earth", 0),                                     # TR mensimulasikan serah 2 Earth bertumpuk
     ("wait", 0.4),
     ("status", "Mendekati Earth"),
-    ("move", -3.50, -1.11, 90, 0.20),                       # merapat ke tumpukan Earth
+    ("move", -3.50, -1.11, 90, 1.1),                        # masuk Transfer Area setelah Earth siap
     ("status", "Menjepit Earth"),
     ("arm", "main_clamp", 0.172),                           # jepit 2 Earth (0.172 = Earth Block)
     ("wait", 0.45),
@@ -109,10 +109,10 @@ MISSION = [
     ("status", "Mundur"),
     ("move", -2.10, -1.11, 90, V_STRAFE),                   # straf timur lewat bukaan barrier
     ("status", "Turn Earth"),
-    ("move", -2.10, -2.15, 90, 0.9),                        # titik putar aman di barat L2
-    ("move", -2.10, -2.15, 180, 0.8),                       # hadap barat: gripper di timur
+    ("move", -2.10, -2.15, 90, 1.1),                        # titik putar aman di barat L2
+    ("move", -2.10, -2.15, 180, 1.1),                       # hadap barat: gripper di timur
     ("status", "Cross Earth"),
-    ("move", -0.48, -2.60, 180, 0.9),                       # mundur holonomik ke Shared Spot L1
+    ("move", -0.48, -2.60, 180, 1.1),                       # mundur holonomik ke Shared Spot L1
     ("status", "Seat Earth"),
     ("arm", "gripper_lift", 0.0),
     ("wait", 0.3),
@@ -121,13 +121,13 @@ MISSION = [
     ("place_earth", 0.0, -2.60),
     ("wait", 0.4),
     ("status", "Cross Back"),
-    ("move", -0.90, -2.60, 180, 0.9),                      # mundur lepas dari menara
+    ("move", -0.90, -2.60, 180, 1.1),                      # mundur lepas dari menara
 
     # Kembali ke Transfer Area (tetap sisi barat; tidak menabrak Center Divider)
-    ("move", -2.10, -2.15, 180, 0.9),
-    ("move", -2.10, -2.15, 90, 0.8),
-    ("move", -2.10, -1.11, 90, 0.8),
-    ("move", -3.50, -1.11, 90, 0.8),
+    ("move", -2.10, -2.15, 180, 1.1),
+    ("move", -2.10, -2.15, 90, 1.1),
+    ("move", -2.10, -1.11, 90, 1.1),
+    ("move", -2.60, -1.11, 90, 1.1),                        # tunggu di luar Transfer Area
 
     # ------------------------------------------------------- Transfer: Sky 1
     ("status", "Mendekati Sky"),
@@ -137,6 +137,7 @@ MISSION = [
     ("arm", "top_clamp_lift", 0.24),
     ("wait", 0.4),
     ("stage_sky", 0),                                       # Sky sisi tim merah, diputar team-color di atas
+    ("move", -3.50, -1.11, 90, 1.1),                        # masuk Transfer Area setelah Sky siap
     ("wait", 0.3),
     ("status", "Grip Sky"),
     ("arm", "top_clamp", 0.101),                            # jepit Sky Block
@@ -148,11 +149,11 @@ MISSION = [
 
     ("status", "Back Sky"),
     ("move", -2.10, -1.11, 90, V_STRAFE),
-    ("move", -2.10, -2.15, 90, 0.9),
+    ("move", -2.10, -2.15, 90, 1.1),
     ("status", "Turn Sky"),
-    ("move", -2.10, -2.15, 180, 0.8),
+    ("move", -2.10, -2.15, 180, 1.1),
     ("status", "Line Sky"),
-    ("move", -0.48, -2.60, 180, 0.9),
+    ("move", -0.48, -2.60, 180, 1.1),
     ("status", "Merapat ke menara"),
     ("move", -0.48, -2.60, 180, 0.25),
     ("status", "Place"),
@@ -168,10 +169,10 @@ MISSION = [
     ("wait", 0.35),
 
     # Kembali ke Transfer Area untuk Earth ke-2
-    ("move", -2.10, -2.15, 180, 0.9),
-    ("move", -2.10, -2.15, 90, 0.8),
-    ("move", -2.10, -1.11, 90, 0.8),
-    ("move", -3.50, -1.11, 90, 0.8),
+    ("move", -2.10, -2.15, 180, 1.1),
+    ("move", -2.10, -2.15, 90, 1.1),
+    ("move", -2.10, -1.11, 90, 1.1),
+    ("move", -2.60, -1.11, 90, 1.1),                        # tunggu di luar Transfer Area
 
     # ---------------------------------------------------- Transfer: Earth 2
     ("status", "Menunggu Earth"),
@@ -182,7 +183,7 @@ MISSION = [
     ("wait", 0.2),
     ("status", "Seek Earth"),
     ("status", "Mendekati Earth"),
-    ("move", -3.50, -1.11, 90, 0.20),
+    ("move", -3.50, -1.11, 90, 1.1),                        # masuk Transfer Area setelah Earth siap
     ("status", "Menjepit Earth"),
     ("arm", "main_clamp", 0.172),
     ("wait", 0.45),
@@ -191,12 +192,12 @@ MISSION = [
     ("wait", 0.3),
     ("status", "Mundur"),
     ("move", -2.10, -1.11, 90, V_STRAFE),
-    ("move", -2.10, -2.15, 90, 0.9),
+    ("move", -2.10, -2.15, 90, 1.1),
     ("status", "Turn Earth"),
-    ("move", -2.10, -2.15, 0, 0.8),
+    ("move", -2.10, -2.15, 0, 1.1),
     ("status", "To L1"),
     ("status", "Cross Earth"),
-    ("move", -2.24, -2.64, 0, 0.9),                         # posisi sisi barat L1 corner
+    ("move", -2.24, -2.64, 0, 1.1),                         # posisi sisi barat L1 corner
     ("arm", "gripper_side_shift", -0.08),                   # geser samping capit ke titik menara
     ("wait", 0.3),
     ("status", "Seat Earth"),
@@ -206,15 +207,15 @@ MISSION = [
     ("wait", 0.45),
     ("place_earth", -2.72, -2.72),                          # L1 Building Spot barat daya
     ("wait", 0.35),
-    ("move", -1.84, -2.64, 0, 0.9),
+    ("move", -1.84, -2.64, 0, 1.1),
     ("arm", "gripper_side_shift", 0.0),
     ("wait", 0.2),
 
     # Kembali ke Transfer Area untuk Sky ke-2
-    ("move", -2.10, -2.15, 0, 0.9),
-    ("move", -2.10, -2.15, 90, 0.8),
-    ("move", -2.10, -1.11, 90, 0.8),
-    ("move", -3.50, -1.11, 90, 0.8),
+    ("move", -2.10, -2.15, 0, 1.1),
+    ("move", -2.10, -2.15, 90, 1.1),
+    ("move", -2.10, -1.11, 90, 1.1),
+    ("move", -2.60, -1.11, 90, 1.1),                        # tunggu di luar Transfer Area
 
     # ------------------------------------------------------- Transfer: Sky 2
     ("status", "Mendekati Sky"),
@@ -224,6 +225,7 @@ MISSION = [
     ("arm", "top_clamp_lift", 0.24),
     ("wait", 0.4),
     ("stage_sky", 1),
+    ("move", -3.50, -1.11, 90, 1.1),                        # masuk Transfer Area setelah Sky siap
     ("wait", 0.3),
     ("status", "Grip Sky"),
     ("arm", "top_clamp", 0.101),
@@ -234,11 +236,11 @@ MISSION = [
     ("wait", 0.2),
     ("status", "Back Sky"),
     ("move", -2.10, -1.11, 90, V_STRAFE),
-    ("move", -2.10, -2.15, 90, 0.9),
+    ("move", -2.10, -2.15, 90, 1.1),
     ("status", "Turn Sky"),
-    ("move", -2.10, -2.15, 0, 0.8),
+    ("move", -2.10, -2.15, 0, 1.1),
     ("status", "Line Sky"),
-    ("move", -2.24, -2.64, 0, 0.9),
+    ("move", -2.24, -2.64, 0, 1.1),
     ("arm", "gripper_side_shift", -0.08),
     ("wait", 0.3),
     ("status", "Merapat ke menara"),
@@ -249,7 +251,7 @@ MISSION = [
     ("place_sky", -2.72, -2.72),
     ("wait", 0.35),
     ("status", "Withdraw"),
-    ("move", -1.84, -2.64, 0, 0.9),
+    ("move", -1.84, -2.64, 0, 1.1),
     ("arm", "gripper_side_shift", 0.0),
     ("wait", 0.2),
     ("status", "Fold Sky"),
@@ -258,10 +260,10 @@ MISSION = [
     ("wait", 0.35),
 
     # Kembali ke Transfer Area untuk Mustika
-    ("move", -2.10, -2.15, 0, 0.9),
-    ("move", -2.10, -2.15, 90, 0.8),
-    ("move", -2.10, -1.11, 90, 0.8),
-    ("move", -3.50, -1.11, 90, 0.8),
+    ("move", -2.10, -2.15, 0, 1.1),
+    ("move", -2.10, -2.15, 90, 1.1),
+    ("move", -2.10, -1.11, 90, 1.1),
+    ("move", -2.60, -1.11, 90, 1.1),                        # tunggu di luar Transfer Area
 
     # ------------------------------------------------------------- Mustika
     ("status", "Patrol Fold"),
@@ -278,7 +280,7 @@ MISSION = [
     ("arm", "top_clamp", 0.15),
     ("wait", 0.2),
     ("status", "TR Tahan bola, luruskan ke wadah"),
-    ("move", -3.50, -1.11, 90, 0.20),
+    ("move", -3.50, -1.11, 90, 1.1),
     ("status", "Membuka capit Mustika"),
     ("arm", "top_clamp", 0.108),                            # jepit bola Mustika (diameter 0.21 m)
     ("wait", 0.45),
@@ -290,8 +292,8 @@ MISSION = [
 
     # Bawa Mustika ke sisi barat L2 (titik naik)
     ("move", -2.10, -1.11, 90, V_STRAFE),
-    ("move", -2.10, 0.0, 90, 0.9),
-    ("move", -2.10, 0.0, 0, 0.8),
+    ("move", -2.10, 0.0, 90, 1.1),
+    ("move", -2.10, 0.0, 0, 1.1),
     ("move", -1.78, 0.0, 0, 0.35),
 
     # ------------------------------------------------------- Naik ke L2

@@ -100,12 +100,21 @@ tidak terjadi rebutan `/cmd_vel` saat `nav:=true`.
 
 ## TR manual (Fantech) + penyerahan otomatis ke BR
 
-Model TR (`models/robots/tr_blue.sdf`, `tr_red.sdf`) sudah didesain ulang:
-base mecanum holonomik via slide, lift vertikal 0..0.75 m, capit rahang tinggi
-0.66 m untuk **2 Earth bertumpuk** atau **1 Mustika**, dan baki/laci Sky di
-belakang. TR dapat membawa maksimal **3 blok** (2 Earth + 1 Sky), sedangkan
+Model TR (`models/robots/tr_blue.sdf`, `tr_red.sdf`) mengikuti mekanisme TR
+pada video referensi: sasis mecanum + lift 0..0.75 m, **frame depan turquoise**
+(dua kolom rahang yang mengapit **2 Earth bertumpuk** atau **1 Mustika**), rel
+atas putih dengan **slider biru**, dan **baki/laci Sky abu-abu** di belakang.
+TR juga punya **kamera POV sendiri** (`/tr/camera/image_raw`) yang terpasang di
+carriage sehingga frame terlihat seperti layar remote TR di video; saat
+`gui:=true`, jendela `TR camera / POV` menampilkan gambar + overlay status dan
+koordinat. TR dapat membawa maksimal **3 blok** (2 Earth + 1 Sky), sedangkan
 Mustika tidak boleh dibawa bersama blok apa pun dan baru boleh diambil setelah
 Sanctuary Mandate terpenuhi.
+
+Batas operasi TR juga ditegakkan di controller mengikuti Rulebook 3.2/4.3:
+badan tidak bisa keluar lapangan 11×11 m, tidak bisa masuk L1/L2 selain
+Transfer Area, dan hanya bisa naik ke Transfer Area lewat **ramp atau tangga**
+(tidak bisa memanjat dinding/bibir tinggi dari samping).
 
 Jalankan pertandingan penuh sisi biru (gamepad mengontrol TR, BR otomatis
 menunggu penyerahan):
@@ -135,28 +144,36 @@ Kontrol Fantech TR (`tr_controller`, membaca topic `/joy` langsung sesuai
 | tombol 1 (B) | rahang: ambil 2 Earth bertumpuk atau Mustika (di dekat Storage Area/pilar), atau serahkan Earth/Mustika di Transfer Area |
 | tombol 3 (X) | baki Sky: ambil Sky warna tim di Ground Shared Area, atau serahkan Sky di Transfer Area |
 | tombol 6 | laci Sky maju/masuk manual |
-| tombol 7 / 9 (RB/RT) | speed up / down (0.2x..2.0x) |
+| tombol 7 / 9 (RB/RT) | speed up / down (0.2x..2.0x; default 1.5 m/s) |
 
 Urutan kerja sama: TR mengambil blok Earth dari Storage Area sisi tim dan Sky
 dari Ground Shared Area (Sky diputar `top_clamp_flip`: biru `-90°` agar biru di
 atas, merah `+90°` agar merah di atas). Di Transfer Area, tombol B/X menaruh blok
-di titik serah `(±3.5, -1.59)`; BR yang sedang menunggu memanggil service
-`std_srvs/Trigger` `/tr/take_earth`, `/tr/take_sky`, `/tr/take_mustika`
-(pesan JSON `{"kind": ..., "ids": [...]}`), lalu menempelkan blok ke capit dan
-melanjutkan misinya. Di simulasi, blok tetap static + tanpa collision dan
-dipindahkan lewat service Gazebo `set_pose` (robot TR kinematic tanpa collision
-agar tidak tersangkut bibir tangga/robot BR; tinggi badan mengikuti kontur arena
-dengan lookahead tapak/capit). BR mempublikasikan `/br/sanctuary_ready`
-(`std_msgs/Bool`, transient-local) setelah dua menara + Sky memenuhi Sanctuary
-Mandate; TR menolak Mustika (`TUNGGU SANCTUARY MANDATE`) sampai sinyal ini
-`true`. Status TR dapat dipantau di `/tr/status` dan odometri di `/tr/odom`.
+di titik serah `(±3.5, -1.59)`; BR menunggu **di luar kotak Transfer Area**
+(`x=±2.60`) supaya area penaruhan kotak tidak terhalang, lalu setelah blok siap
+BR memanggil service `std_srvs/Trigger` `/tr/take_earth`, `/tr/take_sky`,
+`/tr/take_mustika` (pesan JSON `{"kind": ..., "ids": [...]}`), masuk ke Transfer
+Area, menempelkan blok ke capit, dan melanjutkan misinya. Di simulasi, blok tetap
+static + tanpa collision dan dipindahkan lewat service Gazebo `set_pose` (robot
+TR kinematic tanpa collision; tinggi badan mengikuti ramp/tangga lewat sampel
+tapak). BR mempublikasikan `/br/sanctuary_ready` (`std_msgs/Bool`,
+transient-local) setelah dua menara + Sky memenuhi Sanctuary Mandate; TR menolak
+Mustika (`TUNGGU SANCTUARY MANDATE`) sampai sinyal ini `true`. Status TR dapat
+dipantau di `/tr/status`, odometri di `/tr/odom`, dan POV di
+`/tr/camera/image_raw` (bisa juga dibuka manual dengan
+`ros2 run robot_bridge cam_view --ros-args -p topic:=/tr/camera/image_raw -p title:="TR camera / POV" -p hud:=true`).
 
-Yang belum diport dari video: aplikasi Flutter/remote iPhone untuk TR manual dan
-deteksi kamera AI (Earth/Sky/Mustika) karena kode/model AI dan UI Flutter tidak
-ada di repo ini. Misi default tetap versi video ini dengan parameter
-`match_time_limit` 180 detik; validasi headless TR manual sintetis + BR otomatis
-biru selesai dalam 165.9 s sim, 420 poin, `sanctuary=True`,
-`mustika_enshrined=True`, tanpa timeout.
+Yang belum diport dari video: aplikasi Flutter/remote iPhone penuh dan deteksi
+kamera AI (Earth/Sky/Mustika) karena kode/model AI dan UI Flutter tidak ada di
+repo ini; POV TR, mekanisme lift/frame/baki, status, dan kontrol Fantech sudah
+diimplementasikan langsung di ROS 2/Gazebo. Misi default tetap versi video ini
+dengan parameter `match_time_limit` 180 detik; validasi headless TR manual
+sintetis + BR otomatis biru (default speed 1.5) selesai dalam 175.0 s sim,
+420 poin, `sanctuary=True`, `mustika_enshrined=True`, tanpa timeout. Uji batas
+area juga memverifikasi TR tidak keluar lapangan, tidak bisa menembus dinding
+L1/dari samping strip tinggi, tetapi tetap bisa naik/turun lewat ramp dan
+tangga. Posisi tunggu BR di luar Transfer Area terverifikasi di `x=±2.62`
+(badan BR tidak masuk kotak Transfer Area sampai blok siap diambil).
 
 ## Kamera USB Logitech 1080p (Pi 5)
 

@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from tr_controller import (  # noqa: E402
-    TrController, q_mul, q_pitch, q_yaw, terrain,
+    TrController, can_stand, in_field, q_mul, q_pitch, q_yaw, terrain,
 )
 
 Y90 = math.pi / 2
@@ -61,3 +61,21 @@ def test_earth_columns_pair_bottom_top():
     for col in cols:
         bottom, top = col["ids"]
         assert dummy.objs[bottom][2] < dummy.objs[top][2]
+
+
+def test_tr_area_bounds_and_no_wall_climb():
+    # Tidak boleh keluar lapangan 11x11 m (proyeksi badan tetap di dalam pagar).
+    assert in_field(5.15, -5.15, Y90)
+    assert not in_field(5.30, -5.15, Y90)
+    assert not in_field(-5.30, 0.0, Y90)
+    # TR hanya boleh di ground / jalur akses Transfer Area, bukan L1/L2 lain.
+    assert can_stand(4.60, -1.30, Y90)       # ground lane timur
+    assert not can_stand(4.00, -1.30, Y90)   # badan menabrak sisi strip tinggi
+    assert not can_stand(2.50, 0.00, Y90)    # tengah L1 terlarang
+    assert not can_stand(0.00, 3.20, Y90)    # badan menembus dinding utara L1
+    assert can_stand(0.00, 4.00, Y90)        # ground area pilar Mustika
+    assert can_stand(3.50, 2.80, Y90)        # mulut ramp
+    assert can_stand(3.50, -1.30, Y90)       # Transfer Area
+    # Dari ground di samping strip tinggi, terrain tidak ikut terangkat.
+    assert terrain(4.40, -1.30, Y90) == 0.0
+    assert abs(terrain(3.50, -1.30, Y90) - 0.60) < 1e-9

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Kontrol TR manual (Fantech) + mekanisme + payload/handover untuk simulasi lomba.
 
-Desain TR (lihat models/robots/tr_*.sdf):
+Desain TR mengikuti video referensi (lihat models/robots/tr_*.sdf):
   * Base mecanum holonomik (4 roda) via slide_x/slide_y/slide_z/slide_yaw.
-  * Lift vertikal 0..0.75 m.
-  * Capit rahang tinggi 0.66 m: menjepit 2 Earth Block bertumpuk (gap 0.35 m)
-    atau 1 Mustika (gap 0.21 m).
-  * Baki/laci Sky di belakang carriage: menyimpan 1 Sky Block (bisa naik lift
-    untuk diserahkan ke capit atas BR di Transfer Area).
+  * Lift vertikal 0..0.75 m membawa frame depan turquoise (dua kolom rahang
+    yang menjepit 2 Earth bertumpuk atau Mustika), rel atas putih + slider
+    biru, kamera POV /tr/camera/image_raw, dan baki/laci Sky abu-abu di
+    belakang.
+  * TR dibatasi hanya di Ground Area + jalur ramp/tangga/Transfer Area;
+    tidak bisa keluar lapangan 11x11 m atau masuk L1/L2 lain (Rulebook 4.3).
 
 Kontrol Fantech (default sama dengan config/fantech_wgps.yaml):
   axis 1 = maju/mundur, axis 0 = geser kiri/kanan, axis 2 = putar.
@@ -43,10 +44,32 @@ WHEEL_L = 0.34
 WHEEL_X, WHEEL_Y = 0.13, 0.23
 LIFT_MAX = 0.75
 GRIP_OPEN = 0.0
-GRIP_EARTH = 0.045   # inner jaw gap 0.44 - 2*0.045 = 0.35 m (Earth)
-GRIP_MUSTIKA = 0.115  # inner jaw gap 0.21 m (Mustika)
+GRIP_EARTH = 0.045   # inner jaw gap 0.43 - 2*0.045 ~= 0.34 m (Earth)
+GRIP_MUSTIKA = 0.115  # inner jaw gap 0.43 - 2*0.115 = 0.21 m (Mustika)
 LACI_OUT = 0.10
 LACI_STOW = 0.0
+
+# Geometri mekanisme TR baru (lihat models/robots/tr_*.sdf).
+CLAMP_X = 0.24          # titik jepit depan (frame turquoise) dari pusat roda
+TRAY_X = -0.19          # pusat baki/laci Sky (sebelum laci maju)
+EARTH_BOTTOM_OFFSET = 0.175
+EARTH_TOP_OFFSET = 0.525
+MUSTIKA_OFFSET = 0.30   # pusat Mustika di tengah frame saat lift 0
+SKY_OFFSET = 0.2865     # pusat Sky di baki: lantai 0.18 + tebal 0.0075 + setengah 0.099
+
+# Batas lapangan dan area operasi TR (Rulebook 4.3.1):
+# TR hanya boleh di Ground Area + jalur ramp/tangga/Transfer Area di sisi L1.
+# Badan robot tidak boleh menembus L1/L2 atau keluar lapangan.
+FIELD_HALF = 5.5        # muka dalam pagar lapangan (11 m x 11 m)
+FOOT_HALF_X = 0.31      # setengah panjang footprint (depan capit s/d belakang baki)
+FOOT_HALF_Y = 0.26      # setengah lebar footprint
+AREA_HALF = 0.31        # radius aman proyeksi badan untuk batas area L1/strip
+L1_HALF = 3.0
+L1_CLEAR = L1_HALF + AREA_HALF          # 3.31: pusat tidak boleh masuk L1/L2
+STRIP_Y_HALF = 2.7                      # ramp/tangga/transfer: y -2.7..2.7, |x| 3..4
+STRIP_X_MIN = L1_HALF + AREA_HALF       # 3.31
+STRIP_X_MAX = 4.0 - AREA_HALF           # 3.69
+GROUND_BESIDE_STRIP_MIN = 4.0 + AREA_HALF  # 4.31: badan tidak menabrak sisi strip
 
 BTN_DOWN, BTN_GRIP, BTN_SKY, BTN_UP, BTN_LACI, BTN_SPD_UP, BTN_SPD_DN = 0, 1, 3, 4, 6, 7, 9
 
@@ -95,23 +118,57 @@ def surface_at(px, py):
     return 0.0
 
 
-# Mencakup tapak roda, sasis, capit depan (x +0.35), dan baki belakang
-# (x -0.31) supaya robot mengangkat badan sebelum bibir tangga/ramp menyentuh.
-SUPPORT_PTS = ((-0.48, -0.24), (0.48, -0.24), (0.48, 0.24), (-0.48, 0.24),
-               (-0.48, 0.0), (0.48, 0.0), (0.0, -0.24), (0.0, 0.24),
-               (-WHEEL_X, -WHEEL_Y), (WHEEL_X, WHEEL_Y),
-               (-WHEEL_X, WHEEL_Y), (WHEEL_X, -WHEEL_Y))
+# Titik sudut footprint TR untuk mengikuti tinggi ramp/tangga di sisi L1.
+_TERRAIN_PTS = ((-FOOT_HALF_X, -FOOT_HALF_Y), (FOOT_HALF_X, -FOOT_HALF_Y),
+                (FOOT_HALF_X, FOOT_HALF_Y), (-FOOT_HALF_X, FOOT_HALF_Y),
+                (0.0, 0.0))
+
+
+def _strip_region(x, y, yaw):
+    """Posisi pusat TR yang valid: Ground Area atau jalur akses Transfer Area."""
+    ax, ay = abs(x), abs(y)
+    # Terlarang: proyeksi badan masuk L1/L2 (di luar Transfer Area/ramp/tangga).
+    if ax < L1_CLEAR and ay < L1_CLEAR:
+        return False
+    if ay <= STRIP_Y_HALF:
+        # Di sepanjang sisi L1: hanya di strip 1 m (ramp/tangga/transfer) atau
+        # di ground sebelah timurnya, tidak boleh di celah sela/tepi samping.
+        return (STRIP_X_MIN <= ax <= STRIP_X_MAX) or (ax >= GROUND_BESIDE_STRIP_MIN)
+    return True
+
+
+def footprint_extents(yaw):
+    c, s = abs(math.cos(yaw)), abs(math.sin(yaw))
+    return c * FOOT_HALF_X + s * FOOT_HALF_Y, s * FOOT_HALF_X + c * FOOT_HALF_Y
+
+
+def in_field(x, y, yaw):
+    ex, ey = footprint_extents(yaw)
+    return (abs(x) <= FIELD_HALF - ex - 0.005
+            and abs(y) <= FIELD_HALF - ey - 0.005)
+
+
+def can_stand(x, y, yaw):
+    return in_field(x, y, yaw) and _strip_region(x, y, yaw)
 
 
 def terrain(x, y, yaw):
-    """Tinggi tumpuan termasuk lookahead bumper depan/belakang agar TR bisa
-    menaiki tangga/ramp tanpa menabrak riser lebih dulu."""
+    """Tinggi tumpuan TR.
+
+    Hanya mengikuti ramp/tangga/Transfer Area bila pusat robot berada di strip
+    samping L1 yang sah (3.31..3.69 m). Dari ground di samping bibir strip,
+    robot tidak ikut terangkat (tidak bisa memanjat dinding tinggi dari samping).
+    """
+    ax = abs(x)
+    if not (STRIP_X_MIN <= ax <= STRIP_X_MAX):
+        return 0.0
     c, s = math.cos(yaw), math.sin(yaw)
     h = 0.0
-    for a, b in SUPPORT_PTS:
+    for a, b in _TERRAIN_PTS:
         px = x + c * a - s * b
         py = y + s * a + c * b
-        h = max(h, surface_at(px, py))
+        if 3.0 <= abs(px) <= 4.0:
+            h = max(h, ramp_stairs(py))
     return h
 
 
@@ -194,7 +251,7 @@ class TrController(Node):
         self.laci_cmd = LACI_STOW
         self.lift_manual = 0
         self.axes = [0.0] * 8
-        self.speed = 1.0
+        self.speed = 1.5  # default cukup cepat untuk match 180 s; tombol 9/7 untuk pelan/cepat
         self.prev_btn = {}
         self.last_joy = -9.0
         self.frozen = False
@@ -269,7 +326,7 @@ class TrController(Node):
 
     def clamp_point(self, pose):
         x, y, _, yaw = pose
-        return x + math.cos(yaw) * 0.25, y + math.sin(yaw) * 0.25
+        return x + math.cos(yaw) * CLAMP_X, y + math.sin(yaw) * CLAMP_X
 
     def in_transfer_zone(self, pose):
         x, y, z, _ = pose
@@ -367,16 +424,17 @@ class TrController(Node):
         for ent in self.attached:
             kind = ent['kind']
             if kind in ('earth_bottom', 'earth_top'):
-                xl, yl = 0.25, 0.0
-                zl = lift + (0.175 if kind == 'earth_bottom' else 0.525)
+                xl, yl = CLAMP_X, 0.0
+                zl = lift + (EARTH_BOTTOM_OFFSET if kind == 'earth_bottom'
+                             else EARTH_TOP_OFFSET)
                 quat = q_yaw(yaw)
             elif kind == 'mustika':
-                xl, yl = 0.25, 0.0
-                zl = lift + 0.085
+                xl, yl = CLAMP_X, 0.0
+                zl = lift + MUSTIKA_OFFSET
                 quat = q_yaw(yaw)
             else:  # sky
-                xl, yl = -0.20 - laci, 0.0
-                zl = 0.2165 + lift
+                xl, yl = TRAY_X - laci, 0.0
+                zl = SKY_OFFSET + lift
                 quat = q_mul(q_yaw(yaw), q_pitch(self.sky_flip))
             wx = x + c * xl - s * yl
             wy = y + s * xl + c * yl
@@ -420,7 +478,7 @@ class TrController(Node):
             if kind == 'place_earth':
                 self.lift_cmd = 0.0
             else:
-                self.lift_cmd = min(LIFT_MAX, 1.405 - pose[2] - 0.085)
+                self.lift_cmd = min(LIFT_MAX, 1.405 - pose[2] - MUSTIKA_OFFSET)
                 self.status('TR Tahan bola, luruskan ke wadah')
             return
         # Bila hanya membawa Sky di baki belakang, rahang masih boleh mengambil
@@ -448,7 +506,7 @@ class TrController(Node):
                 self.status('TUNGGU SANCTUARY MANDATE')
                 return
             self.pending = ('pick_mustika', None)
-            self.lift_cmd = min(LIFT_MAX, 0.505 - pose[2] - 0.085)
+            self.lift_cmd = max(0.0, min(LIFT_MAX, 0.505 - pose[2] - MUSTIKA_OFFSET))
             self.status('TR Bawa bola ke petak serah')
             return
         if near_col is not None and best < 0.55:
@@ -475,7 +533,7 @@ class TrController(Node):
                 self.status('TUNGGU BR AMBIL SKY')
                 return
             self.pending = ('place_sky', None)
-            self.lift_cmd = max(0.0, min(LIFT_MAX, 1.405 - pose[2] - 0.2165))
+            self.lift_cmd = max(0.0, min(LIFT_MAX, 1.405 - pose[2] - SKY_OFFSET))
             self.status('TR Tahan Sky, luruskan ke capit BR')
             return
         if pose[2] > 0.25:
@@ -544,10 +602,10 @@ class TrController(Node):
         target_lift = {
             'pick_earth': 0.0,
             'pick_sky': 0.0,
-            'pick_mustika': min(LIFT_MAX, 0.505 - pose[2] - 0.085),
+            'pick_mustika': max(0.0, min(LIFT_MAX, 0.505 - pose[2] - MUSTIKA_OFFSET)),
             'place_earth': 0.0,
-            'place_sky': max(0.0, min(LIFT_MAX, 1.405 - pose[2] - 0.2165)),
-            'place_mustika': max(0.0, min(LIFT_MAX, 1.405 - pose[2] - 0.085)),
+            'place_sky': max(0.0, min(LIFT_MAX, 1.405 - pose[2] - SKY_OFFSET)),
+            'place_mustika': max(0.0, min(LIFT_MAX, 1.405 - pose[2] - MUSTIKA_OFFSET)),
         }[kind]
         if kind.startswith('place_') and not self.in_transfer_zone(pose):
             self.pending = None
@@ -632,11 +690,26 @@ class TrController(Node):
                     self.laci_cmd = LACI_STOW
             self._execute_pending()
 
-        # drive
+        # drive + batas lapangan/area operasi (TR tidak boleh keluar lapangan,
+        # tidak boleh masuk L1/L2 selain Transfer Area, dan hanya naik lewat
+        # ramp/tangga, bukan memanjat dinding dari samping).
         vx, vy, wz = self._drive_cmds()
         c, s = math.cos(yaw), math.sin(yaw)
         vwx = c * vx - s * vy
         vwy = s * vx + c * vy
+        dt = 0.04
+        nx, ny = x + vwx * dt, y + vwy * dt
+        if not can_stand(nx, ny, yaw):
+            if can_stand(nx, y, yaw):
+                vwy = 0.0
+            elif can_stand(x, ny, yaw):
+                vwx = 0.0
+            else:
+                vwx = vwy = 0.0
+            # Jika sudah terlanjur di posisi tidak sah, dorong kembali ke dalam.
+            if not can_stand(x, y, yaw):
+                vwx = -math.copysign(0.5, x) if abs(x) > FIELD_HALF - 0.4 else vwx
+                vwy = -math.copysign(0.5, y) if abs(y) > FIELD_HALF - 0.4 else vwy
         # konversi ke sumbu slide model (model di-spawn yaw +90)
         qdx = vwx * math.cos(self.model_yaw) + vwy * math.sin(self.model_yaw)
         qdy = -vwx * math.sin(self.model_yaw) + vwy * math.cos(self.model_yaw)

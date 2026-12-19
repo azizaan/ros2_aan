@@ -36,6 +36,8 @@ def setup(context):
                   "lift_cmd", "grip_l_cmd", "grip_r_cmd", "laci_cmd")
         bridge += [f"/tr/{t}@std_msgs/msg/Float64]gz.msgs.Double" for t in tr_f64]
         bridge += [f"/world/arena_world/model/{TR}/joint_state@sensor_msgs/msg/JointState[gz.msgs.Model"]
+        bridge += ["/tr/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
+                   "/tr/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo"]
     bridge += [f64(f"slide_{k}_vel") for k in ("x", "y", "z", "yaw")] + [f64(f"wheel_{k}_vel") for k in ("fl", "fr", "rl", "rr")]
     bridge += [f64(k) for k in ARM]
     bridge += ["/world/arena_world/set_pose@ros_gz_interfaces/srv/SetEntityPose"]
@@ -69,10 +71,14 @@ def setup(context):
             "--frame-id", "map", "--child-frame-id", "odom"]))
     if gui:
         acts += [
-            Node(package="robot_bridge", executable="cam_view", output="screen"),
+            Node(package="robot_bridge", executable="cam_view", name="cam_view_br", output="screen"),
             Node(package="rviz2", executable="rviz2", output="screen", parameters=[SIM],
                  arguments=["-d", os.path.join(share("nav2_bringup"), "rviz", "nav2_default_view.rviz")]),
         ]
+        if spawn_tr:
+            acts.append(Node(package="robot_bridge", executable="cam_view", name="cam_view_tr",
+                             parameters=[{"topic": "/tr/camera/image_raw", "title": "TR camera / POV", "hud": True}],
+                             output="screen"))
     if drive == "br":
         acts.append(Node(package="robot_bridge", executable="br_pad", output="screen"))
     elif spawn_tr:

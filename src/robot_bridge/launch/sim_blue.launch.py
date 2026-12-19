@@ -19,7 +19,9 @@ def setup(context):
               "wheel_fl_vel", "wheel_fr_vel", "wheel_rl_vel", "wheel_rr_vel",
               "lift_cmd", "grip_l_cmd", "grip_r_cmd", "laci_cmd")
     bridge = ["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock",
-              "/world/arena_world/set_pose@ros_gz_interfaces/srv/SetEntityPose"]
+              "/world/arena_world/set_pose@ros_gz_interfaces/srv/SetEntityPose",
+              "/tr/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
+              "/tr/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo"]
     bridge += [f"/tr/{t}@std_msgs/msg/Float64]gz.msgs.Double" for t in tr_f64]
     bridge += [f"/world/arena_world/model/{n}/joint_state@sensor_msgs/msg/JointState[gz.msgs.Model"]
     x, y = START
@@ -34,6 +36,8 @@ def setup(context):
         Node(package="joy", executable="joy_node", parameters=[{"deadzone": 0.1}]),
         Node(package="robot_bridge", executable="tr_controller",
              parameters=[{"side": SIDE}, SIM, {"require_sanctuary": require_sanctuary}], output="screen"),
+        Node(package="robot_bridge", executable="cam_view", name="cam_view_tr",
+             parameters=[{"topic": "/tr/camera/image_raw", "title": "TR camera / POV", "hud": True}], output="screen"),
     ]
 
 
