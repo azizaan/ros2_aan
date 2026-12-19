@@ -62,7 +62,8 @@ class Driver(Node):
         self.frozen = False
         self.lift_cmd, self.lift, self.lvl, self.lifting = 0.0, 0.0, 0.0, False
         self.t0 = self.now()
-        self.create_timer(0.02, self.tick)
+        self.arm_next = 0.0
+        self.create_timer(0.04, self.tick)
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -105,8 +106,10 @@ class Driver(Node):
         for k, v in out.items(): self.sl[k].publish(Float64(data=float(v)))
         for k, v in (("fl", vx - vy - L * wz), ("fr", vx + vy + L * wz), ("rl", vx + vy - L * wz), ("rr", vx - vy + L * wz)):
             self.wh[k].publish(Float64(data=float(v / R)))
-        if self.now() - self.t0 < 4.0:
+        now_s = self.now()
+        if now_s - self.t0 < 4.0 and now_s >= self.arm_next:
             for k in ARM: self.arm[k].publish(Float64(data=START.get(k, 0.0)))
+            self.arm_next = now_s + 0.2
         now = self.get_clock().now().to_msg()
         qz, qw = math.sin(yaw / 2), math.cos(yaw / 2)
         o = Odometry()

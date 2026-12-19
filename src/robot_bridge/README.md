@@ -28,9 +28,14 @@ Sisi merah: gunakan `mec_red.launch.py`. Argumen penting:
 | `auto` | `false` | jalankan node misi `br_mission_mec` |
 | `require_start` | `false` | bila `true`, misi menunggu `std_msgs/Bool true` di `/br/start` |
 | `gui` | `true` | buka RViz dan viewer `/camera/image_raw` |
+| `gz_gui` | `true` | `false` = Gazebo server saja (tanpa jendela 3D Gazebo, lebih cepat) |
+| `spawn_tr` | `true` | `false` = hanya spawn BR (TR tidak ikut disimulasikan) |
 
-> Catatan: `gz sim -r` tetap membuka jendela Gazebo. Gunakan `auto:=false`
-> saat ingin mengirim goal Nav2 manual dari RViz/CLI.
+> Catatan: `auto:=false` hanya menyalakan simulator/Nav2; robot tidak akan
+> bergerak sampai ada goal Nav2, misi `auto:=true`, atau gamepad `drive:=br`.
+> Agar simulasi paling cepat, pakai `gz_gui:=false spawn_tr:=false`
+> (`gui:=true` tetap menampilkan RViz + kamera). Fisika arena memakai step
+> 250 Hz sehingga RTF ~0.9-1.0 (sebelumnya 1 ms/1000 Hz hanya ~0.25).
 
 ## Kamera USB Logitech 1080p (Pi 5)
 
@@ -100,5 +105,6 @@ PYTHONPATH=src/robot_bridge python3 -m pytest -q \
   (menunggu tim elektrikal); `br_sim_driver` hanya untuk simulasi.
 - Misi default adalah urutan video 14 langkah; logika strategi penuh
   (tower/mustika) dapat memakai `RulebookScorer` dan BT yang sama.
-- `arm_teleop.py`, `br_pad.py`, `fantech_wgps.yaml`, `br_description`,
-  `arena_world.sdf` dibiarkan apa adanya agar kompatibel dengan tim TR.
+- `arm_teleop.py`, `br_pad.py`, `fantech_wgps.yaml`, `br_description` dibiarkan
+  apa adanya agar kompatibel dengan tim TR; `arena_world.sdf` hanya diubah step
+  fisikanya (1 ms -> 4 ms / 250 Hz) untuk memperbaiki RTF simulasi.
