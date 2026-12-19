@@ -77,11 +77,25 @@ ini adalah alur BR otomatisnya:
    `mustika_enshrined=True`) ke topik `/mission/score`.
 
 Keterangan simulasi blok: launch `mec_blue/red` membridge service Gazebo
-`/world/arena_world/set_pose`. `br_mission_mec` memindahkan blok Earth/Sky/
-Mustika mengikuti TCP capit sehingga visual blok benar-benar terbawa capit
-dan menumpuk di menara; di robot asli bagian ini digantikan manipulator
-fisik. Topik tambahan: `/mission/status` (status langkah, mirip overlay
-video) dan `/mission/score`.
+`/world/arena_world/set_pose`. Di `arena_world.sdf`, 53 objek skor (Earth,
+Sky, Mustika) dijadikan static + tanpa collision agar tidak bisa menembus
+lapangan/terlempar saat dipindahkan secara kinematik lewat service; robot
+tetap menggerakkan capit/joint secara nyata dan blok mengikuti TCP capit
+(termasuk rotasi `top_clamp_flip`). Semua request `set_pose` async
+di-flush sebelum attach/release agar tidak ada teleport basi yang membuat
+blok menempel/loncat. Di robot asli bagian ini digantikan manipulator fisik.
+
+Aturan warna Sky Block (Rulebook 3.5.6 & Figure 4): blok Sky memiliki sisi
+merah dan biru. Sisi merah memakai `sky_1/sky_10` lalu diputar
+`top_clamp_flip = +90°` (merah di atas); sisi biru memakai `sky_3/sky_12`
+lalu dicerminkan `top_clamp_flip = -90°` (biru di atas). Blok yang sudah
+di atas menara tidak bisa lagi berubah warna hanya karena teleport; pose
+akhir diverifikasi biru di atas untuk tim biru.
+
+Topik tambahan: `/mission/status` (status langkah, mirip overlay video) dan
+`/mission/score`. Misi auto mengirim velocity langsung lewat `/br/cmd_vel`
+(terpisah dari rantai Nav2 `velocity_smoother/collision_monitor`) supaya
+tidak terjadi rebutan `/cmd_vel` saat `nav:=true`.
 
 Yang belum diport dari video: aplikasi Flutter/remote iPhone untuk TR
 manual dan deteksi kamera AI (Earth/Sky/Mustika) karena kode/model AI dan

@@ -27,6 +27,7 @@ Topik kontrol:
 """
 import json
 import math
+import time
 
 import rclpy
 from geometry_msgs.msg import Twist
@@ -128,11 +129,12 @@ MISSION = [
 
     # ------------------------------------------------------- Transfer: Sky 1
     ("status", "Mendekati Sky"),
+    ("arm", "top_clamp_flip", math.pi / 2),                 # merah: merah di atas; biru dicerminkan -pi/2
     ("arm", "main_clamp", 0.229),
     ("arm", "top_clamp", 0.15),
     ("arm", "top_clamp_lift", 0.24),
-    ("wait", 0.25),
-    ("stage_sky", 0),                                       # TR tahan Sky di titik serah
+    ("wait", 0.4),
+    ("stage_sky", 0),                                       # Sky sisi tim merah, diputar team-color di atas
     ("wait", 0.3),
     ("status", "Grip Sky"),
     ("arm", "top_clamp", 0.101),                            # jepit Sky Block
@@ -160,6 +162,7 @@ MISSION = [
     ("move", -0.90, -2.60, 180, 0.95),
     ("status", "Fold Sky"),
     ("arm", "top_clamp_lift", 0.0),
+    ("arm", "top_clamp_flip", 0.0),
     ("wait", 0.35),
 
     # Kembali ke Transfer Area untuk Earth ke-2
@@ -213,10 +216,11 @@ MISSION = [
 
     # ------------------------------------------------------- Transfer: Sky 2
     ("status", "Mendekati Sky"),
+    ("arm", "top_clamp_flip", math.pi / 2),
     ("arm", "main_clamp", 0.229),
     ("arm", "top_clamp", 0.15),
     ("arm", "top_clamp_lift", 0.24),
-    ("wait", 0.25),
+    ("wait", 0.4),
     ("stage_sky", 1),
     ("wait", 0.3),
     ("status", "Grip Sky"),
@@ -248,6 +252,7 @@ MISSION = [
     ("wait", 0.2),
     ("status", "Fold Sky"),
     ("arm", "top_clamp_lift", 0.0),
+    ("arm", "top_clamp_flip", 0.0),
     ("wait", 0.35),
 
     # Kembali ke Transfer Area untuk Mustika
@@ -319,12 +324,13 @@ MISSION = [
 
     # ------------------------------------------- Enshrine Mustika di pilar
     ("status", "Bawa Mustika ke L2"),
-    ("arm", "gripper_lift", 0.11),
+    ("arm", "gripper_lift", 0.16),
     ("arm", "top_clamp_lift", 0.24),
-    ("wait", 0.5),
-    ("move", -1.26, -0.80, 0, 0.70),                        # mecanum keliling pilar
-    ("move", 0.48, -0.80, 0, 0.90),
-    ("move", 0.48, 0.0, 0, 0.55),
+    ("wait", 0.6),
+    ("move", -1.26, -0.80, 0, 0.70),                        # mecanum keliling pilar lewat selatan
+    ("move", 1.20, -0.80, 0, 0.95),
+    ("move", 1.20, 0.0, 0, 0.65),
+    ("move", 0.48, 0.0, 0, 0.45),                           # dekati pilar sejajar sumbu x (capit mengapit pilar)
     ("status", "Enshrine Mustika"),
     ("arm", "top_clamp", 0.15),
     ("wait", 0.5),
@@ -346,7 +352,7 @@ def mirror(s):
         return (s[0], -s[1], s[2], m(s[3])) + tuple(s[4:])
     if s[0] == "drive":
         return ("drive", -s[1], s[2], m(s[3]), s[4], s[5], m(s[6]))
-    if s[0] == "arm" and s[1] == "gripper_side_shift":
+    if s[0] == "arm" and s[1] in ("gripper_side_shift", "top_clamp_flip"):
         return ("arm", s[1], -s[2])
     if s[0] in ("place_earth", "place_sky", "place_mustika"):
         return (s[0], -s[1]) + tuple(s[2:])
@@ -381,6 +387,25 @@ def move_cmd(x, y, yaw, tx, ty, tyaw_deg, speed, tol=0.02):
     return vx, vy, max(-1.5, min(1.5, 3.0 * eyaw))
 
 
+def q_mul(a, b):
+    x1, y1, z1, w1 = a
+    x2, y2, z2, w2 = b
+    return (
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+    )
+
+
+def q_yaw(yaw):
+    return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
+
+
+def q_pitch(pitch):
+    return (0.0, math.sin(pitch / 2.0), 0.0, math.cos(pitch / 2.0))
+
+
 class Mission(Node):
     def __init__(self):
         super().__init__("br_mission")
@@ -396,7 +421,7 @@ class Mission(Node):
         self.step_attempts = int(self.declare_parameter("step_attempts", 2).value)
         self.arm = {k: self.create_publisher(Float64, f"/br/{k}", 10) for k in ARM}
         self.lift = self.create_publisher(Float64, "/br/body_lift", 10)
-        self.vel = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.vel = self.create_publisher(Twist, "/br/cmd_vel", 10)
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
         self.tf = Buffer()
         self.tl = TransformListener(self.tf, self)
@@ -419,11 +444,15 @@ class Mission(Node):
         self.scorer = RulebookScorer()
         suffix = "merah" if side == "red" else "biru"
         self.earth_names = [f"earth_{suffix}_{i}" for i in range(1, 5)]
-        self.sky_names = ["sky_1", "sky_2"] if side == "red" else ["sky_3", "sky_4"]
+        # Figure 4 Rulebook: blok Sky di sisi tim masing-masing dengan warna tim di atas.
+        self.sky_names = ["sky_1", "sky_10"] if side == "red" else ["sky_3", "sky_12"]
+        # Blok Sky dibuat 2 kotak setengah (merah -x, biru +x). Putar +pi/2 -> merah
+        # di atas (tim merah), -pi/2 -> biru di atas (tim biru) lewat top_clamp_flip.
+        self.sky_flip = math.pi / 2.0 if side == "red" else -math.pi / 2.0
         self.staged_main = []
         self.staged_top = None
-        self.pinned = {}      # name -> (x, y, z, yaw) ditahan di titik serah
-        self.attached = []    # list dict(name, kind): earth_bottom/earth_top/top
+        self.pinned = {}      # name -> (x, y, z, quat)
+        self.attached = []    # list dict(name, kind): earth_bottom/earth_top/sky/mustika
         self.pending_futs = []
         self.last_payload_update = -9.0
         self.warned_service = False
@@ -524,18 +553,40 @@ class Mission(Node):
         return x, y, yaw
 
     # ------------------------------------------------------- payload / blok
-    def _pose_request(self, name, x, y, z, yaw=0.0):
+    def _pose_request_q(self, name, x, y, z, quat):
         req = SetEntityPose.Request()
         req.entity.name = name
         req.entity.type = Entity.MODEL
         req.pose.position.x = float(x)
         req.pose.position.y = float(y)
         req.pose.position.z = float(z)
-        req.pose.orientation.z = math.sin(yaw / 2.0)
-        req.pose.orientation.w = math.cos(yaw / 2.0)
+        qx, qy, qz, qw = quat
+        req.pose.orientation.x = qx
+        req.pose.orientation.y = qy
+        req.pose.orientation.z = qz
+        req.pose.orientation.w = qw
         return req
 
-    def set_pose(self, name, x, y, z, yaw=0.0, wait=True):
+    def _pose_request(self, name, x, y, z, yaw=0.0, pitch=0.0):
+        return self._pose_request_q(name, x, y, z, q_mul(q_yaw(yaw), q_pitch(pitch)))
+
+    def flush_pose_requests(self, timeout=2.0):
+        """Tunggu semua set_pose async selesai agar tidak ada teleport basi setelah release."""
+        end = time.monotonic() + timeout
+        while rclpy.ok():
+            self.pending_futs = [f for f in self.pending_futs if not f.done()]
+            if not self.pending_futs:
+                break
+            if time.monotonic() >= end:
+                self.get_logger().warn("flush_pose_requests: masih ada request set_pose")
+                break
+            rclpy.spin_once(self, timeout_sec=0.01)
+        self.pending_futs = [f for f in self.pending_futs if not f.done()]
+
+    def set_pose(self, name, x, y, z, yaw=0.0, pitch=0.0, wait=True):
+        return self.set_pose_q(name, x, y, z, q_mul(q_yaw(yaw), q_pitch(pitch)), wait=wait)
+
+    def set_pose_q(self, name, x, y, z, quat, wait=True):
         if not self.pose_cli.service_is_ready():
             self.pose_cli.wait_for_service(timeout_sec=0.2)
         if not self.pose_cli.service_is_ready():
@@ -545,11 +596,11 @@ class Mission(Node):
                     "payload blok tidak dipindahkan")
                 self.warned_service = True
             return False
-        fut = self.pose_cli.call_async(self._pose_request(name, x, y, z, yaw))
+        fut = self.pose_cli.call_async(self._pose_request_q(name, x, y, z, quat))
         if wait:
-            end = self.now() + 1.0
-            while rclpy.ok() and not fut.done() and self.now() < end:
-                rclpy.spin_once(self, timeout_sec=0.02)
+            end = time.monotonic() + 1.0
+            while rclpy.ok() and not fut.done() and time.monotonic() < end:
+                rclpy.spin_once(self, timeout_sec=0.01)
             return fut.done()
         return True
 
@@ -565,12 +616,14 @@ class Mission(Node):
         now = self.now()
         if not force and now - self.last_payload_update < 0.06:
             return
-        self.last_payload_update = now
+        # Hanya satu batch request in-flight supaya tidak ada pose basi yang
+        # dieksekusi setelah blok dilepas/dipasang.
         self.pending_futs = [f for f in self.pending_futs if not f.done()]
-        if len(self.pending_futs) >= 8:
+        if self.pending_futs:
             return
-        for name, (x, y, z, yaw) in list(self.pinned.items()):
-            fut = self.pose_cli.call_async(self._pose_request(name, x, y, z, yaw))
+        self.last_payload_update = now
+        for name, (x, y, z, quat) in list(self.pinned.items()):
+            fut = self.pose_cli.call_async(self._pose_request_q(name, x, y, z, quat))
             self.pending_futs.append(fut)
         if self.attached:
             try:
@@ -582,6 +635,7 @@ class Mission(Node):
             side = q.get("gripper_side_shift", 0.0)
             head = q.get("gripper_head_deploy", 0.0)
             tlift = q.get("top_clamp_lift", 0.0)
+            flip = q.get("top_clamp_flip", 0.0)
             c, s = math.cos(yaw), math.sin(yaw)
             for ent in self.attached:
                 kind = ent["kind"]
@@ -595,11 +649,16 @@ class Mission(Node):
                 wx = px + c * xl - s * yl
                 wy = py + s * xl + c * yl
                 wz = pz + zl
+                if kind == "sky":
+                    quat = q_mul(q_yaw(yaw), q_pitch(flip))
+                else:
+                    quat = q_yaw(yaw)
                 fut = self.pose_cli.call_async(
-                    self._pose_request(ent["name"], wx, wy, wz, yaw))
+                    self._pose_request_q(ent["name"], wx, wy, wz, quat))
                 self.pending_futs.append(fut)
 
     def stage_earth(self, idx):
+        self.flush_pose_requests()
         pair = [self.earth_names[idx], self.earth_names[idx + 1]]
         x, y = self.sgn * 3.50, -1.59
         ok = self.set_pose(pair[0], x, y, 0.60 + 0.175, 0.0)
@@ -610,24 +669,29 @@ class Mission(Node):
         return ok
 
     def stage_sky(self, idx):
+        self.flush_pose_requests()
         name = self.sky_names[idx]
         x, y = self.sgn * 3.50, -1.59
         yaw = math.pi / 2.0
-        ok = self.set_pose(name, x, y, 1.405, yaw)
-        self.pinned[name] = (x, y, 1.405, yaw)
+        quat = q_mul(q_yaw(yaw), q_pitch(self.sky_flip))
+        ok = self.set_pose_q(name, x, y, 1.405, quat)
+        self.pinned[name] = (x, y, 1.405, quat)
         self.staged_top = name
         self.scorer.record_transfer(name, self.team, kind="sky")
         return ok
 
     def stage_mustika(self):
+        self.flush_pose_requests()
         name = "mustika"
         x, y = self.sgn * 3.50, -1.59
-        ok = self.set_pose(name, x, y, 1.405, 0.0)
-        self.pinned[name] = (x, y, 1.405, 0.0)
+        quat = q_yaw(0.0)
+        ok = self.set_pose_q(name, x, y, 1.405, quat)
+        self.pinned[name] = (x, y, 1.405, quat)
         self.staged_top = name
         return ok
 
     def attach_payload(self, mode):
+        self.flush_pose_requests()
         if mode == "main":
             for i, name in enumerate(self.staged_main):
                 self.pinned.pop(name, None)
@@ -638,17 +702,20 @@ class Mission(Node):
             name = self.staged_top
             if name is not None:
                 self.pinned.pop(name, None)
-                self.attached.append({"name": name, "kind": "top"})
+                kind = "mustika" if name == "mustika" else "sky"
+                self.attached.append({"name": name, "kind": kind})
                 self.staged_top = None
         self.update_payloads(force=True)
+        self.flush_pose_requests()
         return True
 
     def _drop_attached(self, mode):
+        self.flush_pose_requests()
         drop, keep = [], []
         for ent in self.attached:
             if mode == "earth" and ent["kind"].startswith("earth"):
                 drop.append(ent)
-            elif mode == "top" and ent["kind"] == "top":
+            elif mode == "top" and ent["kind"] in ("sky", "mustika"):
                 drop.append(ent)
             else:
                 keep.append(ent)
@@ -675,7 +742,12 @@ class Mission(Node):
             self.get_logger().warn("place_sky: payload Sky tidak ada")
             return False
         name = drop[0]["name"]
-        ok = self.set_pose(name, x, y, 1.399, 0.0)
+        try:
+            _, _, _, robot_yaw = self.pose3()
+        except Exception:
+            robot_yaw = 0.0
+        quat = q_mul(q_yaw(robot_yaw), q_pitch(self.sky_flip))
+        ok = self.set_pose_q(name, x, y, 1.399, quat)
         idx = min(self.place_sky_count, 1)
         spot, shared = [("L1-SHARED", True), ("L1-CORNER", False)][idx]
         self.scorer.place_sky(

@@ -74,6 +74,7 @@ class Driver(Node):
         self.odom = self.create_publisher(Odometry, "/odom", 10)
         self.tf = TransformBroadcaster(self)
         self.create_subscription(Twist, "/cmd_vel", self.on_cmd, 10)
+        self.create_subscription(Twist, "/br/cmd_vel", self.on_cmd, 10)
         self.create_subscription(Float64, "/br/body_lift", self.on_lift, 10)
         self.create_subscription(JointState, "/joint_states", self.on_js, 10)
         self.create_subscription(
