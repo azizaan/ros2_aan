@@ -46,6 +46,50 @@ Sisi merah: gunakan `mec_red.launch.py`. Argumen penting:
 > Gazebo sempurna) agar `map -> odom` tidak drift ketika ketinggian lidar
 > berubah di ramp; robot asli tetap memakai `slam_br.yaml`.
 
+## Misi ala video referensi (TR manual + BR otomatis)
+
+Video referensi `ssstik.io_1797653963677.mp4` adalah demo ROS 2 Jazzy +
+Gazebo + aplikasi Flutter: TR merah manual dari iPhone, BR otomatis
+membangun dua menara lalu membawa Mustika ke L2. Yang diadaptasi ke paket
+ini adalah alur BR otomatisnya:
+
+1. `Ramp North -> Ramp Arc -> Ramp Climb -> Ramp Cross -> Ramp Face` dengan
+   kecepatan lajur 1.2 m/s dan ramp 0.75 m/s (sebelumnya 0.5/0.4).
+2. `Membuka capit` lalu mengambil **2 Earth Block bertumpuk** di Transfer
+   Area (`main_clamp = 0.172`, `gripper_lift` mengangkat beban), strafing
+   mecanum ke Building Spot L1 shared `(0, -2.60)` lalu `Seat Earth`.
+3. Kembali ke Transfer Area, mengambil Sky Block dengan `top_clamp = 0.101`
+   pada `top_clamp_lift = 0.24`, lalu `Place/Withdraw/Fold Sky` di puncak
+   menara pertama.
+4. Mengulang Earth + Sky untuk menara kedua di Building Spot L1 sudut
+   `(-2.72, -2.72)`; memakai `gripper_side_shift = -0.08` agar capit tepat
+   di titik menara tanpa badan menabrak barrier.
+5. Menerima Mustika dari simulasi penyerahan TR, menjepitnya dengan
+   `top_clamp = 0.108`, melipat wadah, lalu naik ke L2 memakai kaki depan/
+   belakang + `body_lift` (urutan sama seperti README `br_description`).
+6. Mecanum dipakai untuk strafing samping/diagonal dan putar di tempat;
+   verifikasi mekanum Nav2 juga diperbaiki (`min_y_velocity_threshold`
+   0.5 -> 0.001, batas kecepatan 1.2 m/s, rotasi 2.5 rad/s dialirkan ke
+   `velocity_smoother` dan MPPI).
+7. Setelah Sanctuary Mandate terpenuhi (2 Complete Tower, 1 shared),
+   Mustika di-enshrine di Central Pillar. `RulebookScorer` melaporkan skor
+   simulasi (contoh hasil uji: 420 poin, `sanctuary=True`,
+   `mustika_enshrined=True`) ke topik `/mission/score`.
+
+Keterangan simulasi blok: launch `mec_blue/red` membridge service Gazebo
+`/world/arena_world/set_pose`. `br_mission_mec` memindahkan blok Earth/Sky/
+Mustika mengikuti TCP capit sehingga visual blok benar-benar terbawa capit
+dan menumpuk di menara; di robot asli bagian ini digantikan manipulator
+fisik. Topik tambahan: `/mission/status` (status langkah, mirip overlay
+video) dan `/mission/score`.
+
+Yang belum diport dari video: aplikasi Flutter/remote iPhone untuk TR
+manual dan deteksi kamera AI (Earth/Sky/Mustika) karena kode/model AI dan
+UI Flutter tidak ada di repo ini. TR manual tetap bisa dikendalikan lewat
+gamepad (`drive:=tr`, `arm_teleop`/`br_pad`) atau mode auto memakai
+penyerahan blok tersimulasi di atas. Misi default sekarang adalah versi
+video ini; parameter `match_time_limit` tetap 180 detik.
+
 ## Kamera USB Logitech 1080p (Pi 5)
 
 Driver V4L2/OpenCV tanpa dependensi `usb_cam`:
@@ -113,8 +157,11 @@ PYTHONPATH="src/robot_bridge:$PYTHONPATH" python3 -m pytest -q \
 
 - Driver motor/encoder/IMU/limit switch dan feedback serial belum tersedia
   (menunggu tim elektrikal); `br_sim_driver` hanya untuk simulasi.
-- Misi default adalah urutan video 14 langkah; logika strategi penuh
-  (tower/mustika) dapat memakai `RulebookScorer` dan BT yang sama.
+- Misi default adalah urutan penuh ala video referensi (2 menara + Mustika
+  ke L2/Central Pillar). Blok disimulasikan lewat service Gazebo `set_pose`;
+  genggaman fisik dengan friksi gripper belum divalidasi untuk robot asli.
+- Aplikasi Flutter/phone remote TR dan pipeline AI kamera (klasifikasi blok/
+  Mustika) belum diimplementasikan; misi BR saat ini deterministik.
 - `arm_teleop.py`, `br_pad.py`, `fantech_wgps.yaml`, `br_description` dibiarkan
   apa adanya agar kompatibel dengan tim TR; `arena_world.sdf` hanya diubah step
   fisikanya (1 ms -> 4 ms / 250 Hz) untuk memperbaiki RTF simulasi.

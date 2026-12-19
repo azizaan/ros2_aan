@@ -128,7 +128,7 @@ class Driver(Node):
         for k, v in (("fl", vx - vy - L * wz), ("fr", vx + vy + L * wz), ("rl", vx + vy - L * wz), ("rr", vx - vy + L * wz)):
             self.wh[k].publish(Float64(data=float(v / R)))
         now_s = self.now()
-        if now_s - self.t0 < 4.0 and now_s >= self.arm_next:
+        if now_s - self.t0 < 1.5 and now_s >= self.arm_next:
             for k in ARM: self.arm[k].publish(Float64(data=START.get(k, 0.0)))
             self.arm_next = now_s + 0.2
         now = self.get_clock().now().to_msg()

@@ -35,6 +35,7 @@ def setup(context):
         bridge += [f"/model/{TR}/{t}@std_msgs/msg/Float64]gz.msgs.Double" for t in ("lift_cmd", "grip_l_cmd", "grip_r_cmd")]
     bridge += [f64(f"slide_{k}_vel") for k in ("x", "y", "z", "yaw")] + [f64(f"wheel_{k}_vel") for k in ("fl", "fr", "rl", "rr")]
     bridge += [f64(k) for k in ARM]
+    bridge += ["/world/arena_world/set_pose@ros_gz_interfaces/srv/SetEntityPose"]
     spawn = lambda n, x, y, z, yaw: Node(package="ros_gz_sim", executable="create", output="screen", arguments=[
         "-world", "arena_world", "-file", os.path.join(PKG, "models", "robots", f"{n}.sdf"), "-name", n,
         "-x", str(x), "-y", str(y), "-z", str(z), "-Y", str(yaw)])

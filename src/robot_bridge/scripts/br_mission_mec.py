@@ -1,31 +1,41 @@
 #!/usr/bin/env python3
-"""Misi otomatis BR (mecanum) dengan FSM + Behavior Tree.
+"""Misi otomatis BR (mecanum) meniru alur simulasi video referensi.
 
-Koordinat arena (m), yaw derajat (0 = hadap +x, 90 = hadap +y). Gripper ada di
-BELAKANG badan. Langkah sisi BIRU dicerminkan otomatis dari sisi MERAH:
+Koordinat arena (m), yaw derajat (0 = hadap +x, 90 = hadap +y). Gripper ada
+di BELAKANG badan. Langkah sisi MERAH ditulis di MISSION dan dicerminkan
+otomatis untuk sisi BIRU.
 
-  ("arm", kunci, nilai)                     perintah sendi -> /br/<kunci>
-  ("lift", m)                               angkat badan -> /br/body_lift
-  ("move", x, y, yaw, v)                    ke pose (kontrol langsung)
-  ("drive", x0, y0, arah, jarak, v, hadap)  lurus di garis
-  ("go", x, y, yaw)                         Nav2 NavigateToPose
-  ("wait", detik)
+Alur misi (seperti video TR manual + BR otomatis):
+  Ramp North/Arc/Climb/Cross/Face -> Membuka capit ->
+  Earth + Sky menara 1 (L1 shared) -> Earth + Sky menara 2 (L1 corner) ->
+  tukar Mustika (diserahkan TR di Transfer Area) ->
+  bawa Mustika naik ke L2 dengan kaki -> enshrine di Central Pillar.
 
-Topik kontrol misi (default):
-  /br/freeze  std_msgs/Bool  true = Freeze (pause semua aktuator), false = Resume
-  /br/start   std_msgs/Bool  true = start switch ditekan (dipakai bila
-                             parameter require_start=true; simulasi default false)
-  /mission/state std_msgs/String  state FSM terbaru
+Selain gerak lurus, misi memakai mecanum penuh (linear.x/linear.y/angular.z)
+untuk strafing samping, diagonal, dan putar di tempat. Capit utama, capit atas,
+lift, side-shift, kaki depan/belakang, dan flip Sky digerakkan sungguhan.
+Di simulasi, blok diserahkan/dipindahkan lewat service Gazebo set_pose
+(bridge ros_gz_interfaces/SetEntityPose) sehingga tampak dibawa oleh gripper;
+di robot asli manipulator fisik yang menggenggam blok.
 
-Batas waktu pertandingan (180 detik, Rulebook 4.2.2) dihitung dengan jam
-simulasi/robot; saat habis robot berhenti dan FSM masuk DONE.
+Topik kontrol:
+  /br/freeze       std_msgs/Bool   true = Freeze, false = Resume
+  /br/start        std_msgs/Bool   start switch (bila require_start=true)
+  /mission/state   std_msgs/String IDLE/RUNNING/PAUSED/RECOVERY/DONE/ABORTED
+  /mission/status  std_msgs/String status langkah terbaru (mirip video)
+  /mission/score   std_msgs/String ringkasan skor RulebookScorer
 """
+import json
 import math
+
 import rclpy
 from geometry_msgs.msg import Twist
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from ros_gz_interfaces.msg import Entity
+from ros_gz_interfaces.srv import SetEntityPose
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float64, String
 from tf2_ros import Buffer, TransformListener
 
@@ -33,40 +43,296 @@ from robot_bridge.mission_bt import (
     Action, Fallback, Retry, Sequence, run_tree,
 )
 from robot_bridge.mission_fsm import MissionFSM, State
+from robot_bridge.rulebook import RulebookScorer
 
 ARM = ["front_deploy", "front_legs", "rear_leg_right", "rear_leg_left", "gripper_lift", "gripper_side_shift",
        "gripper_head_deploy", "main_clamp", "top_clamp_lift", "top_clamp", "top_clamp_flip"]
 LEGS_SIAGA = [("arm", "front_legs", 0.33), ("arm", "rear_leg_right", 0.04), ("arm", "rear_leg_left", 0.04)]
 
+# Kecepatan mengikuti video: lajur lurus ~1.2 m/s (sebelumnya 0.5), ramp ~0.75 m/s.
+V_LANE = 1.2
+V_RAMP = 0.75
+V_STRAFE = 1.1
+V_PRECISE = 0.35
+
+# Urutan MERAH (x negatif). Sisi BIRU dicerminkan otomatis oleh mirror().
 MISSION = [
-    # 1/14 Start: deploy kaki depan, posisi siaga
-    ("arm", "front_deploy", 0.12), *LEGS_SIAGA, ("arm", "gripper_head_deploy", -0.23), ("arm", "top_clamp_lift", 0.24),
-    ("arm", "main_clamp", 0.20), ("arm", "top_clamp", 0.15), ("wait", 2.0),
-    # 2/14 Maju ke utara 8,45 m di lajur dalam
-    ("drive", -4.35, -5.15, 90, 8.45, 0.5, 90),
-    # 3/14 Geser ke tengah lebar ramp (sisa 180 mm tiap sisi)
-    ("move", -3.50, 3.30, 90, 0.3),
-    # 4/14 Naik ramp dengan mundur, berhenti di Transfer Area
-    ("drive", -3.50, 3.30, -90, 4.45, 0.4, 90),
-    # 5/14 Masuk L1 lewat bukaan barrier (geser ke timur)
-    ("move", -2.20, -1.15, 90, 0.3),
-    # 6/14 Putar menghadap L2
-    ("move", -2.20, -1.15, 0, 0.3),
-    # 7/14 Menuju titik naik: tengah sisi L2, jauh dari Building Spot dan Center Divider
-    ("move", -2.20, 0.00, 0, 0.3),
-    # 8/14 Sejajar dengan dinding: bumper 10 mm dari dinding L2
-    ("move", -1.78, 0.00, 0, 0.1),
-    # 9/14 Kaki menapak: kaki depan di lantai L2, kaki belakang di lantai L1
-    ("arm", "front_legs", 0.30), ("arm", "rear_leg_right", 0.0), ("arm", "rear_leg_left", 0.0), ("wait", 1.5),
-    # 10/14 Angkat badan 320 mm
-    ("arm", "front_legs", -0.02), ("arm", "rear_leg_right", -0.32), ("arm", "rear_leg_left", -0.32), ("lift", 0.32), ("wait", 3.0),
-    # 11/14 Maju di atas kaki 520 mm
-    ("move", -1.26, 0.00, 0, 0.2),
-    # 12/14 Turunkan ke L2 20 mm
-    ("arm", "front_legs", 0.0), ("arm", "rear_leg_right", -0.30), ("arm", "rear_leg_left", -0.30), ("lift", 0.30), ("wait", 2.0),
-    # 13/14 Tarik kaki
-    *LEGS_SIAGA, ("lift", 0.0), ("wait", 2.0),
-    # 14/14 Masuk ke L2: siap ke Building Spot atau Central Pillar
+    # ---------------------------------------------------------- Siap + ramp
+    ("status", "Siap"),
+    ("arm", "front_deploy", 0.12),
+    *LEGS_SIAGA,
+    ("arm", "gripper_head_deploy", -0.23),
+    ("arm", "gripper_lift", 0.0),
+    ("arm", "gripper_side_shift", 0.0),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "top_clamp_lift", 0.24),
+    ("arm", "top_clamp", 0.15),
+    ("arm", "top_clamp_flip", 0.0),
+    ("wait", 0.4),
+
+    ("status", "Ramp North"),
+    ("drive", -4.35, -5.15, 90, 8.45, V_LANE, 90),          # lurus cepat 8.45 m di lajur luar
+
+    ("status", "Ramp Arc"),
+    ("move", -3.50, 3.30, 90, V_STRAFE),                    # mecanum geser samping ke tengah ramp
+
+    ("status", "Ramp Climb"),
+    ("drive", -3.50, 3.30, -90, 4.41, V_RAMP, 90),          # naik ramp ke Transfer Area (y=-1.11)
+
+    ("status", "Ramp Cross"),
+    ("move", -3.50, -1.11, 90, V_PRECISE),
+    ("status", "Ramp Face"),
+
+    # ---------------------------------------------------- Transfer: Earth 1
+    ("status", "Membuka capit"),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "top_clamp", 0.15),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.3),
+
+    ("status", "Menunggu Earth"),
+    ("stage_earth", 0),                                     # TR mensimulasikan serah 2 Earth bertumpuk
+    ("wait", 0.4),
+    ("status", "Mendekati Earth"),
+    ("move", -3.50, -1.11, 90, 0.20),                       # merapat ke tumpukan Earth
+    ("status", "Menjepit Earth"),
+    ("arm", "main_clamp", 0.172),                           # jepit 2 Earth (0.172 = Earth Block)
+    ("wait", 0.45),
+    ("attach", "main"),
+    ("status", "Mengangkat"),
+    ("arm", "gripper_lift", 0.025),                          # angkat sedikit dari platform
+    ("wait", 0.3),
+
+    ("status", "Mundur"),
+    ("move", -2.10, -1.11, 90, V_STRAFE),                   # straf timur lewat bukaan barrier
+    ("status", "Turn Earth"),
+    ("move", -2.10, -2.15, 90, 0.9),                        # titik putar aman di barat L2
+    ("move", -2.10, -2.15, 180, 0.8),                       # hadap barat: gripper di timur
+    ("status", "Cross Earth"),
+    ("move", -0.48, -2.60, 180, 0.9),                       # mundur holonomik ke Shared Spot L1
+    ("status", "Seat Earth"),
+    ("arm", "gripper_lift", 0.0),
+    ("wait", 0.3),
+    ("arm", "main_clamp", 0.229),
+    ("wait", 0.45),
+    ("place_earth", 0.0, -2.60),
+    ("wait", 0.4),
+    ("status", "Cross Back"),
+    ("move", -0.90, -2.60, 180, 0.9),                      # mundur lepas dari menara
+
+    # Kembali ke Transfer Area (tetap sisi barat; tidak menabrak Center Divider)
+    ("move", -2.10, -2.15, 180, 0.9),
+    ("move", -2.10, -2.15, 90, 0.8),
+    ("move", -2.10, -1.11, 90, 0.8),
+    ("move", -3.50, -1.11, 90, 0.8),
+
+    # ------------------------------------------------------- Transfer: Sky 1
+    ("status", "Mendekati Sky"),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "top_clamp", 0.15),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.25),
+    ("stage_sky", 0),                                       # TR tahan Sky di titik serah
+    ("wait", 0.3),
+    ("status", "Grip Sky"),
+    ("arm", "top_clamp", 0.101),                            # jepit Sky Block
+    ("wait", 0.4),
+    ("attach", "top"),
+    ("status", "Lift Sky"),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.2),
+
+    ("status", "Back Sky"),
+    ("move", -2.10, -1.11, 90, V_STRAFE),
+    ("move", -2.10, -2.15, 90, 0.9),
+    ("status", "Turn Sky"),
+    ("move", -2.10, -2.15, 180, 0.8),
+    ("status", "Line Sky"),
+    ("move", -0.48, -2.60, 180, 0.9),
+    ("status", "Merapat ke menara"),
+    ("move", -0.48, -2.60, 180, 0.25),
+    ("status", "Place"),
+    ("arm", "top_clamp", 0.15),
+    ("wait", 0.45),
+    ("place_sky", 0.0, -2.60),
+    ("wait", 0.35),
+    ("status", "Withdraw"),
+    ("move", -0.90, -2.60, 180, 0.95),
+    ("status", "Fold Sky"),
+    ("arm", "top_clamp_lift", 0.0),
+    ("wait", 0.35),
+
+    # Kembali ke Transfer Area untuk Earth ke-2
+    ("move", -2.10, -2.15, 180, 0.9),
+    ("move", -2.10, -2.15, 90, 0.8),
+    ("move", -2.10, -1.11, 90, 0.8),
+    ("move", -3.50, -1.11, 90, 0.8),
+
+    # ---------------------------------------------------- Transfer: Earth 2
+    ("status", "Menunggu Earth"),
+    ("stage_earth", 2),                                     # Earth ke-3,4
+    ("wait", 0.4),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "gripper_lift", 0.0),
+    ("wait", 0.2),
+    ("status", "Seek Earth"),
+    ("status", "Mendekati Earth"),
+    ("move", -3.50, -1.11, 90, 0.20),
+    ("status", "Menjepit Earth"),
+    ("arm", "main_clamp", 0.172),
+    ("wait", 0.45),
+    ("attach", "main"),
+    ("arm", "gripper_lift", 0.025),
+    ("wait", 0.3),
+    ("status", "Mundur"),
+    ("move", -2.10, -1.11, 90, V_STRAFE),
+    ("move", -2.10, -2.15, 90, 0.9),
+    ("status", "Turn Earth"),
+    ("move", -2.10, -2.15, 0, 0.8),
+    ("status", "To L1"),
+    ("status", "Cross Earth"),
+    ("move", -2.24, -2.64, 0, 0.9),                         # posisi sisi barat L1 corner
+    ("arm", "gripper_side_shift", -0.08),                   # geser samping capit ke titik menara
+    ("wait", 0.3),
+    ("status", "Seat Earth"),
+    ("arm", "gripper_lift", 0.0),
+    ("wait", 0.3),
+    ("arm", "main_clamp", 0.229),
+    ("wait", 0.45),
+    ("place_earth", -2.72, -2.72),                          # L1 Building Spot barat daya
+    ("wait", 0.35),
+    ("move", -1.84, -2.64, 0, 0.9),
+    ("arm", "gripper_side_shift", 0.0),
+    ("wait", 0.2),
+
+    # Kembali ke Transfer Area untuk Sky ke-2
+    ("move", -2.10, -2.15, 0, 0.9),
+    ("move", -2.10, -2.15, 90, 0.8),
+    ("move", -2.10, -1.11, 90, 0.8),
+    ("move", -3.50, -1.11, 90, 0.8),
+
+    # ------------------------------------------------------- Transfer: Sky 2
+    ("status", "Mendekati Sky"),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "top_clamp", 0.15),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.25),
+    ("stage_sky", 1),
+    ("wait", 0.3),
+    ("status", "Grip Sky"),
+    ("arm", "top_clamp", 0.101),
+    ("wait", 0.4),
+    ("attach", "top"),
+    ("status", "Lift Sky"),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.2),
+    ("status", "Back Sky"),
+    ("move", -2.10, -1.11, 90, V_STRAFE),
+    ("move", -2.10, -2.15, 90, 0.9),
+    ("status", "Turn Sky"),
+    ("move", -2.10, -2.15, 0, 0.8),
+    ("status", "Line Sky"),
+    ("move", -2.24, -2.64, 0, 0.9),
+    ("arm", "gripper_side_shift", -0.08),
+    ("wait", 0.3),
+    ("status", "Merapat ke menara"),
+    ("move", -2.24, -2.64, 0, 0.25),
+    ("status", "Place"),
+    ("arm", "top_clamp", 0.15),
+    ("wait", 0.45),
+    ("place_sky", -2.72, -2.72),
+    ("wait", 0.35),
+    ("status", "Withdraw"),
+    ("move", -1.84, -2.64, 0, 0.9),
+    ("arm", "gripper_side_shift", 0.0),
+    ("wait", 0.2),
+    ("status", "Fold Sky"),
+    ("arm", "top_clamp_lift", 0.0),
+    ("wait", 0.35),
+
+    # Kembali ke Transfer Area untuk Mustika
+    ("move", -2.10, -2.15, 0, 0.9),
+    ("move", -2.10, -2.15, 90, 0.8),
+    ("move", -2.10, -1.11, 90, 0.8),
+    ("move", -3.50, -1.11, 90, 0.8),
+
+    # ------------------------------------------------------------- Mustika
+    ("status", "Patrol Fold"),
+    ("status", "Mencari Mustika"),
+    ("arm", "main_clamp", 0.229),
+    ("arm", "top_clamp", 0.15),
+    ("arm", "top_clamp_lift", 0.24),
+    ("arm", "gripper_lift", 0.0),
+    ("wait", 0.3),
+    ("stage_mustika",),                                     # TR tahan bola di titik serah
+    ("wait", 0.35),
+    ("status", "Mengonfirmasi Mustika"),
+    ("status", "Membuka wadah Mustika"),
+    ("arm", "top_clamp", 0.15),
+    ("wait", 0.2),
+    ("status", "TR Tahan bola, luruskan ke wadah"),
+    ("move", -3.50, -1.11, 90, 0.20),
+    ("status", "Membuka capit Mustika"),
+    ("arm", "top_clamp", 0.108),                            # jepit bola Mustika (diameter 0.21 m)
+    ("wait", 0.45),
+    ("attach", "top"),
+    ("status", "Melipat wadah"),
+    ("arm", "top_clamp_lift", 0.0),                         # lipat/aman-kan wadah saat membawa
+    ("wait", 0.4),
+    ("status", "Membawa Mustika"),
+
+    # Bawa Mustika ke sisi barat L2 (titik naik)
+    ("move", -2.10, -1.11, 90, V_STRAFE),
+    ("move", -2.10, 0.0, 90, 0.9),
+    ("move", -2.10, 0.0, 0, 0.8),
+    ("move", -1.78, 0.0, 0, 0.35),
+
+    # ------------------------------------------------------- Naik ke L2
+    ("status", "Luruskan posisi ke L2"),
+    ("arm", "front_legs", 0.30),
+    ("arm", "rear_leg_right", 0.0),
+    ("arm", "rear_leg_left", 0.0),
+    ("wait", 0.8),
+    ("status", "Mustika Raise Body"),
+    ("lift", 0.32),
+    ("wait", 1.2),
+    ("status", "Menaikkan sisi depan"),
+    ("arm", "front_legs", -0.02),
+    ("wait", 0.45),
+    ("status", "Mustika Retract Rear"),
+    ("arm", "rear_leg_right", -0.32),
+    ("arm", "rear_leg_left", -0.32),
+    ("wait", 0.8),
+    ("status", "Menaikkan sisi belakang"),
+    ("move", -1.26, 0.0, 0, 0.35),
+    ("arm", "front_legs", 0.0),
+    ("wait", 0.45),
+    ("arm", "rear_leg_right", -0.30),
+    ("arm", "rear_leg_left", -0.30),
+    ("lift", 0.30),
+    ("wait", 1.6),
+    ("arm", "front_legs", 0.33),
+    ("arm", "rear_leg_right", 0.04),
+    ("arm", "rear_leg_left", 0.04),
+    ("lift", 0.0),
+    ("wait", 1.4),
+
+    # ------------------------------------------- Enshrine Mustika di pilar
+    ("status", "Bawa Mustika ke L2"),
+    ("arm", "gripper_lift", 0.11),
+    ("arm", "top_clamp_lift", 0.24),
+    ("wait", 0.5),
+    ("move", -1.26, -0.80, 0, 0.70),                        # mecanum keliling pilar
+    ("move", 0.48, -0.80, 0, 0.90),
+    ("move", 0.48, 0.0, 0, 0.55),
+    ("status", "Enshrine Mustika"),
+    ("arm", "top_clamp", 0.15),
+    ("wait", 0.5),
+    ("place_mustika", 0.0, 0.0, 1.805),
+    ("wait", 0.45),
+    ("move", 0.80, 0.0, 0, 0.50),
+    ("status", "Selesai"),
+    ("score",),
 ]
 
 
@@ -80,6 +346,10 @@ def mirror(s):
         return (s[0], -s[1], s[2], m(s[3])) + tuple(s[4:])
     if s[0] == "drive":
         return ("drive", -s[1], s[2], m(s[3]), s[4], s[5], m(s[6]))
+    if s[0] == "arm" and s[1] == "gripper_side_shift":
+        return ("arm", s[1], -s[2])
+    if s[0] in ("place_earth", "place_sky", "place_mustika"):
+        return (s[0], -s[1]) + tuple(s[2:])
     return s
 
 
@@ -97,7 +367,7 @@ def drive_cmd(x, y, yaw, x0, y0, line_deg, dist, speed, face_deg):
     ct = -math.sin(h) * dx + math.cos(h) * dy
     k = max(-0.3, min(0.3, -1.5 * ct))
     vx, vy = body(speed * math.cos(h) - k * math.sin(h), speed * math.sin(h) + k * math.cos(h), yaw)
-    return vx, vy, max(-1.0, min(1.0, 2.0 * wrap(f - yaw)))
+    return vx, vy, max(-1.5, min(1.5, 3.0 * wrap(f - yaw)))
 
 
 def move_cmd(x, y, yaw, tx, ty, tyaw_deg, speed, tol=0.02):
@@ -108,13 +378,16 @@ def move_cmd(x, y, yaw, tx, ty, tyaw_deg, speed, tol=0.02):
         return None
     v = 0.0 if d < 1e-6 else min(speed, max(0.04, 1.5 * d)) if d >= tol else 0.0
     vx, vy = body(v * ex / d if d > 1e-6 else 0.0, v * ey / d if d > 1e-6 else 0.0, yaw)
-    return vx, vy, max(-1.0, min(1.0, 2.0 * eyaw))
+    return vx, vy, max(-1.5, min(1.5, 3.0 * eyaw))
 
 
 class Mission(Node):
     def __init__(self):
         super().__init__("br_mission")
         side = self.declare_parameter("side", "red").value
+        self.side = side
+        self.team = side
+        self.sgn = -1.0 if side == "red" else 1.0
         self.freeze_topic = self.declare_parameter("freeze_topic", "/br/freeze").value
         self.start_topic = self.declare_parameter("start_topic", "/br/start").value
         self.require_start = self.declare_parameter("require_start", False).value
@@ -129,6 +402,8 @@ class Mission(Node):
         self.tl = TransformListener(self.tf, self)
         self.steps = MISSION if side == "red" else [mirror(s) for s in MISSION]
         self.state_pub = self.create_publisher(String, "/mission/state", 10)
+        self.status_pub = self.create_publisher(String, "/mission/status", 10)
+        self.score_pub = self.create_publisher(String, "/mission/score", 10)
         self.fsm = MissionFSM(on_state=self.on_state)
         self.frozen = False
         self.start_requested = False
@@ -137,10 +412,35 @@ class Mission(Node):
         self.create_subscription(Bool, self.freeze_topic, self.on_freeze, 10)
         self.create_subscription(Bool, self.start_topic, self.on_start, 10)
 
+        # Payload / blok simulasi (ditangani service Gazebo set_pose).
+        self.pose_cli = self.create_client(SetEntityPose, "/world/arena_world/set_pose")
+        self.q = {}
+        self.create_subscription(JointState, "/joint_states", self.on_js, 10)
+        self.scorer = RulebookScorer()
+        suffix = "merah" if side == "red" else "biru"
+        self.earth_names = [f"earth_{suffix}_{i}" for i in range(1, 5)]
+        self.sky_names = ["sky_1", "sky_2"] if side == "red" else ["sky_3", "sky_4"]
+        self.staged_main = []
+        self.staged_top = None
+        self.pinned = {}      # name -> (x, y, z, yaw) ditahan di titik serah
+        self.attached = []    # list dict(name, kind): earth_bottom/earth_top/top
+        self.pending_futs = []
+        self.last_payload_update = -9.0
+        self.warned_service = False
+        self.place_earth_count = 0
+        self.place_sky_count = 0
+
     # ------------------------------------------------------------ callbacks
     def on_state(self, state):
         self.state_pub.publish(String(data=state))
         self.get_logger().info(f"state -> {state}")
+
+    def on_js(self, msg):
+        self.q.update(zip(msg.name, msg.position))
+
+    def status(self, text):
+        self.status_pub.publish(String(data=text))
+        self.get_logger().info(f"[status] {text} sim={self.now():.1f}")
 
     def stop_motion(self):
         cmd = Twist()
@@ -190,9 +490,11 @@ class Mission(Node):
                 return False
             if self.frozen:
                 self.vel.publish(Twist())
+                self.update_payloads()
                 rclpy.spin_once(self, timeout_sec=0.05)
                 last = self.now()
                 continue
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.05)
             cur = self.now()
             dt = cur - last
@@ -206,14 +508,198 @@ class Mission(Node):
             if self.check_timeout():
                 return False
             self.vel.publish(Twist())
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.05)
         return rclpy.ok() and not self.timed_out
 
-    def pose(self):
+    def pose3(self):
         t = self.tf.lookup_transform("map", "base_footprint", rclpy.time.Time()).transform
         q = t.rotation
-        return t.translation.x, t.translation.y, math.atan2(
+        yaw = math.atan2(
             2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return t.translation.x, t.translation.y, t.translation.z, yaw
+
+    def pose(self):
+        x, y, _, yaw = self.pose3()
+        return x, y, yaw
+
+    # ------------------------------------------------------- payload / blok
+    def _pose_request(self, name, x, y, z, yaw=0.0):
+        req = SetEntityPose.Request()
+        req.entity.name = name
+        req.entity.type = Entity.MODEL
+        req.pose.position.x = float(x)
+        req.pose.position.y = float(y)
+        req.pose.position.z = float(z)
+        req.pose.orientation.z = math.sin(yaw / 2.0)
+        req.pose.orientation.w = math.cos(yaw / 2.0)
+        return req
+
+    def set_pose(self, name, x, y, z, yaw=0.0, wait=True):
+        if not self.pose_cli.service_is_ready():
+            self.pose_cli.wait_for_service(timeout_sec=0.2)
+        if not self.pose_cli.service_is_ready():
+            if not self.warned_service:
+                self.get_logger().warn(
+                    "service /world/arena_world/set_pose belum ada; "
+                    "payload blok tidak dipindahkan")
+                self.warned_service = True
+            return False
+        fut = self.pose_cli.call_async(self._pose_request(name, x, y, z, yaw))
+        if wait:
+            end = self.now() + 1.0
+            while rclpy.ok() and not fut.done() and self.now() < end:
+                rclpy.spin_once(self, timeout_sec=0.02)
+            return fut.done()
+        return True
+
+    def update_payloads(self, force=False):
+        if not self.pinned and not self.attached:
+            return
+        if not self.pose_cli.service_is_ready():
+            if not self.warned_service:
+                self.get_logger().warn(
+                    "service /world/arena_world/set_pose belum siap")
+                self.warned_service = True
+            return
+        now = self.now()
+        if not force and now - self.last_payload_update < 0.06:
+            return
+        self.last_payload_update = now
+        self.pending_futs = [f for f in self.pending_futs if not f.done()]
+        if len(self.pending_futs) >= 8:
+            return
+        for name, (x, y, z, yaw) in list(self.pinned.items()):
+            fut = self.pose_cli.call_async(self._pose_request(name, x, y, z, yaw))
+            self.pending_futs.append(fut)
+        if self.attached:
+            try:
+                px, py, pz, yaw = self.pose3()
+            except Exception:
+                return
+            q = self.q
+            lift = q.get("gripper_lift", 0.0)
+            side = q.get("gripper_side_shift", 0.0)
+            head = q.get("gripper_head_deploy", 0.0)
+            tlift = q.get("top_clamp_lift", 0.0)
+            c, s = math.cos(yaw), math.sin(yaw)
+            for ent in self.attached:
+                kind = ent["kind"]
+                xl, yl = head - 0.25, side
+                if kind == "earth_bottom":
+                    zl = lift + 0.175
+                elif kind == "earth_top":
+                    zl = lift + 0.525
+                else:
+                    zl = lift + 0.56 + tlift
+                wx = px + c * xl - s * yl
+                wy = py + s * xl + c * yl
+                wz = pz + zl
+                fut = self.pose_cli.call_async(
+                    self._pose_request(ent["name"], wx, wy, wz, yaw))
+                self.pending_futs.append(fut)
+
+    def stage_earth(self, idx):
+        pair = [self.earth_names[idx], self.earth_names[idx + 1]]
+        x, y = self.sgn * 3.50, -1.59
+        ok = self.set_pose(pair[0], x, y, 0.60 + 0.175, 0.0)
+        ok = self.set_pose(pair[1], x, y, 0.60 + 0.525, 0.0) and ok
+        self.staged_main = pair
+        self.scorer.record_transfer(pair[0], self.team, kind="earth")
+        self.scorer.record_transfer(pair[1], self.team, kind="earth")
+        return ok
+
+    def stage_sky(self, idx):
+        name = self.sky_names[idx]
+        x, y = self.sgn * 3.50, -1.59
+        yaw = math.pi / 2.0
+        ok = self.set_pose(name, x, y, 1.405, yaw)
+        self.pinned[name] = (x, y, 1.405, yaw)
+        self.staged_top = name
+        self.scorer.record_transfer(name, self.team, kind="sky")
+        return ok
+
+    def stage_mustika(self):
+        name = "mustika"
+        x, y = self.sgn * 3.50, -1.59
+        ok = self.set_pose(name, x, y, 1.405, 0.0)
+        self.pinned[name] = (x, y, 1.405, 0.0)
+        self.staged_top = name
+        return ok
+
+    def attach_payload(self, mode):
+        if mode == "main":
+            for i, name in enumerate(self.staged_main):
+                self.pinned.pop(name, None)
+                self.attached.append(
+                    {"name": name, "kind": "earth_bottom" if i == 0 else "earth_top"})
+            self.staged_main = []
+        elif mode == "top":
+            name = self.staged_top
+            if name is not None:
+                self.pinned.pop(name, None)
+                self.attached.append({"name": name, "kind": "top"})
+                self.staged_top = None
+        self.update_payloads(force=True)
+        return True
+
+    def _drop_attached(self, mode):
+        drop, keep = [], []
+        for ent in self.attached:
+            if mode == "earth" and ent["kind"].startswith("earth"):
+                drop.append(ent)
+            elif mode == "top" and ent["kind"] == "top":
+                drop.append(ent)
+            else:
+                keep.append(ent)
+        self.attached = keep
+        return drop
+
+    def place_earth(self, x, y):
+        drop = self._drop_attached("earth")
+        if len(drop) < 2:
+            self.get_logger().warn("place_earth: payload Earth tidak lengkap")
+            return False
+        ok = self.set_pose(drop[0]["name"], x, y, 0.60 + 0.175, 0.0)
+        ok = self.set_pose(drop[1]["name"], x, y, 0.60 + 0.525, 0.0) and ok
+        idx = min(self.place_earth_count, 1)
+        spot, shared = [("L1-SHARED", True), ("L1-CORNER", False)][idx]
+        self.scorer.place_earth(drop[0]["name"], self.team, spot, 1, 1, shared=shared)
+        self.scorer.place_earth(drop[1]["name"], self.team, spot, 1, 2, shared=shared)
+        self.place_earth_count += 1
+        return ok
+
+    def place_sky(self, x, y):
+        drop = self._drop_attached("top")
+        if not drop:
+            self.get_logger().warn("place_sky: payload Sky tidak ada")
+            return False
+        name = drop[0]["name"]
+        ok = self.set_pose(name, x, y, 1.399, 0.0)
+        idx = min(self.place_sky_count, 1)
+        spot, shared = [("L1-SHARED", True), ("L1-CORNER", False)][idx]
+        self.scorer.place_sky(
+            name, spot, 1, top_color=self.team, shared=shared, placed_by=self.team)
+        self.place_sky_count += 1
+        return ok
+
+    def place_mustika(self, x, y, z):
+        drop = self._drop_attached("top")
+        if not drop:
+            self.get_logger().warn("place_mustika: payload Mustika tidak ada")
+            return False
+        ok = self.set_pose(drop[0]["name"], x, y, z, 0.0)
+        enshrined = self.scorer.enshrine_mustika(self.team)
+        self.get_logger().info(
+            f"Mustika enshrined={enshrined}, sanctuary={self.scorer.sanctuary_fulfilled(self.team)}")
+        return ok
+
+    def publish_score(self):
+        detail = self.scorer.score(self.team)
+        payload = json.dumps(detail, default=str, sort_keys=True)
+        self.score_pub.publish(String(data=payload))
+        self.get_logger().info(f"[score] {self.team}: total={detail['total']} {payload}")
+        return True
 
     # -------------------------------------------------------------- actions
     def publish(self, pub, v):
@@ -236,12 +722,14 @@ class Mission(Node):
                 return False
             if self.frozen:
                 self.vel.publish(Twist())
+                self.update_payloads()
                 rclpy.spin_once(self, timeout_sec=0.05)
                 last = self.now()
                 continue
             try:
                 x, y, yaw = self.pose()
             except Exception:
+                self.update_payloads()
                 rclpy.spin_once(self, timeout_sec=0.05)
                 cur = self.now()
                 dt = cur - last
@@ -260,6 +748,7 @@ class Mission(Node):
                 return True
             cmd.linear.x, cmd.linear.y, cmd.angular.z = c
             self.vel.publish(cmd)
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.05)
             cur = self.now()
             dt = cur - last
@@ -277,33 +766,31 @@ class Mission(Node):
         try:
             px, py, _ = self.pose()
             d = math.hypot(x - px, y - py)
+            dyaw = abs(wrap(math.radians(yaw_deg) - self.pose()[2]))
         except Exception:
             d = 3.0
+            dyaw = 1.5
+        timeout = 2.5 * d / max(speed, 0.05) + 2.0 * dyaw / 1.2 + 10.0
         return self.run_ctrl(
             lambda a, b, c: move_cmd(a, b, c, x, y, yaw_deg, speed),
-            2.5 * d / speed + 12.0, "move")
+            timeout, "move")
 
     def drive(self, x0, y0, line_deg, dist, speed, face_deg):
         return self.run_ctrl(
             lambda a, b, c: drive_cmd(a, b, c, x0, y0, line_deg, dist, speed, face_deg),
-            3.0 * dist / speed + 8.0, "drive")
+            3.0 * dist / max(speed, 0.05) + 8.0, "drive")
 
     def _cancel_goal(self, handle):
         try:
             fut = handle.cancel_goal_async()
         except Exception:
             return
-        # Beri waktu singkat agar server memproses pembatalan.
         spin_end = self.now() + 1.0
         while rclpy.ok() and not fut.done() and self.now() < spin_end:
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.02)
 
     def _go_once(self, x, y, yaw_deg):
-        """Satu percobaan NavigateToPose.
-
-        Return True=sukses, False=gagal/timeout, None=goal dibatalkan karena
-        FREEZE (agar pemanggil menunggu Resume tanpa menghitung percobaan).
-        """
         if not self.nav.wait_for_server(timeout_sec=0.5):
             return False
         yaw = math.radians(yaw_deg)
@@ -317,6 +804,7 @@ class Mission(Node):
         while rclpy.ok() and not send_fut.done():
             if self.check_timeout():
                 return False
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.05)
         if not send_fut.done():
             return False
@@ -334,13 +822,14 @@ class Mission(Node):
             if self.frozen:
                 self._cancel_goal(handle)
                 return None
+            self.update_payloads()
             rclpy.spin_once(self, timeout_sec=0.05)
         if not result_fut.done():
             return False
         result = result_fut.result()
         if result is None:
             return False
-        return result.status == 4  # action_msgs/GoalStatus STATUS_SUCCEEDED
+        return result.status == 4
 
     def go(self, x, y, yaw_deg):
         attempts = 0
@@ -367,6 +856,8 @@ class Mission(Node):
         def step_action(index, s):
             name = f"[{index}/{len(self.steps)}] {s[0]}"
             kind = s[0]
+            if kind == "status":
+                return Action(lambda ctx, text=s[1]: (self.status(text), True)[1], name)
             if kind == "arm":
                 key, val = s[1], s[2]
                 return Action(lambda ctx, key=key, val=val: self.publish(self.arm[key], val),
@@ -377,6 +868,22 @@ class Mission(Node):
             if kind == "wait":
                 sec = s[1]
                 return Action(lambda ctx, sec=sec: self.pause(sec), name)
+            if kind == "stage_earth":
+                return Action(lambda ctx, idx=s[1]: self.stage_earth(idx), name)
+            if kind == "stage_sky":
+                return Action(lambda ctx, idx=s[1]: self.stage_sky(idx), name)
+            if kind == "stage_mustika":
+                return Action(lambda ctx: self.stage_mustika(), name)
+            if kind == "attach":
+                return Action(lambda ctx, mode=s[1]: self.attach_payload(mode), name)
+            if kind == "place_earth":
+                return Action(lambda ctx, x=s[1], y=s[2]: self.place_earth(x, y), name)
+            if kind == "place_sky":
+                return Action(lambda ctx, x=s[1], y=s[2]: self.place_sky(x, y), name)
+            if kind == "place_mustika":
+                return Action(lambda ctx, x=s[1], y=s[2], z=s[3]: self.place_mustika(x, y, z), name)
+            if kind == "score":
+                return Action(lambda ctx: self.publish_score(), name)
             if kind == "move":
                 def retry_cb(ctx, tries, index=index, s=s):
                     self.get_logger().warn(f"ulang langkah {index}: {s} ({tries})")
@@ -437,7 +944,7 @@ def main():
     if m.frozen:
         m.fsm.transition(State.PAUSED)
     if not m.check_timeout():
-        m.pause(3.0)
+        m.pause(1.0)
     if not m.timed_out:
         status = run_tree(m.build_tree(), ctx=m)
         m.get_logger().info(f"behavior tree selesai: {status}")
